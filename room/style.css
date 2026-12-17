@@ -1,0 +1,107 @@
+body {
+  background: #f2f7f5;
+  color: #102f29;
+}
+main {
+  max-width: 640px;
+  margin: auto;
+  padding: 16px;
+  overflow-wrap: anywhere;
+}
+header,
+nav,
+label,
+section {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header,
+nav,
+form,
+article,
+details,
+footer {
+  margin: 14px 0;
+}
+nav {
+  flex-wrap: wrap;
+}
+h1 {
+  flex: 1;
+  font-size: 21px;
+  font-weight: 750;
+}
+h2 {
+  font-size: 19px;
+  font-weight: bold;
+  margin: 14px 0 8px;
+}
+main > div {
+  padding: 16px;
+  margin: 12px 0;
+  background: white;
+  border-radius: 18px;
+}
+form {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+label {
+  justify-content: space-between;
+}
+label input,
+select {
+  max-width: 52%;
+  border: 1px solid #cedfd7;
+  border-radius: 8px;
+  padding: 7px;
+}
+summary {
+  cursor: pointer;
+  color: #047857;
+  font-weight: 600;
+}
+p,
+footer {
+  font-size: 14px;
+  color: #47675f;
+  margin: 8px 0;
+}
+table {
+  width: 100%;
+  font-size: 14px;
+  text-align: right;
+}
+td,
+th {
+  padding: 8px 2px;
+  border-bottom: 1px solid #eee;
+}
+td:first-child,
+th:first-child {
+  text-align: left;
+}
+output {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #143b34;
+  color: white;
+  padding: 12px;
+  z-index: 10;
+  border-radius: 14px;
+}
+strong[role] {
+  color: #a04a00;
+}
+main button {
+  min-height: 42px;
+}
+[hidden]{display:none!important}
+#panel button,#credential button,#login button{padding:8px 12px;margin:4px;border-radius:10px;background:#047857;color:white}
+#panel input,#login input{padding:10px;background:white;border:1px solid #a7c9bd;border-radius:8px}
+#panel select{max-width:100%}
+#credential{padding:12px;background:#fff4c6}

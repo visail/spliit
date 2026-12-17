@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>账本管理</title
+  ><link rel="stylesheet" href="/style.css" />
+  <main>
+    <h1>账本管理</h1>
+    <form id="login">
+      <input
+        name="login"
+        autocomplete="username"
+        placeholder="管理员账号"
+        required
+      /><input
+        type="password"
+        name="password"
+        autocomplete="current-password"
+        placeholder="管理员密码"
+        required
+      /><button>登录后台</button>
+    </form>
+    <p id="notice" role="status"></p>
+    <section id="credential" hidden>
+      <div>
+        临时密码仅显示一次，24
+        小时内有效。请通过私密渠道交付，首次登录须修改。<br /><code
+          id="secret"
+        ></code
+        ><button id="hide">已交付，清除</button>
+      </div>
+    </section>
+    <div id="panel" hidden>
+      <button id="exit">退出后台</button>
+      <h2>新增账号</h2>
+      <form id="register">
+        <input name="login" placeholder="新用户名" required /><button>
+          生成临时密码
+        </button>
+      </form>
+      <h2>新建账本</h2>
+      <form id="create">
+        <input name="name" placeholder="账本名称" required /><button>
+          创建账本
+        </button>
+      </form>
+      <h2>分配与撤权</h2>
+      <form id="access">
+        <select aria-label="账号" required name="login"></select
+        ><select aria-label="账本" required name="g"></select
+        ><button value="assign">分配账本</button
+        ><button value="remove">移除成员</button>
+      </form>
+      <h2>账本归档与恢复</h2>
+      <div id="archives"></div>
+      <h2>账号及归属</h2>
+      <div id="accounts"></div>
+      <h2>最近 30 条操作</h2>
+      <div id="events"></div>
+    </div>
+  </main>
+  <script src="/admin/app.js"></script>
+</html>

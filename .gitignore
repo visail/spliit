@@ -51,3 +51,11 @@ postgres-data
 
 # performance suite output (perf/run.ts)
 /perf-report.json
+/.env
+twa/out/
+*.jks
+*.p12
+twa/sender/out/
+native/artifacts/
+native/tests/sender/out/
+/.env.slug-*

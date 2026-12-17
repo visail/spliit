@@ -1,33 +1,47 @@
+name: spliit-room
 services:
+  db:
+    image: postgres:17-bookworm
+    environment:
+      POSTGRES_DB: room
+      POSTGRES_USER: room
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+      TZ: UTC
+      PGTZ: UTC
+    command: ["postgres", "-c", "log_min_error_statement=panic", "-c", "log_parameter_max_length_on_error=0"]
+    volumes:
+      - ledger:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "room", "-d", "room"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
   app:
     build: .
-    image: spliit:latest
-    ports:
-      - 3000:3000
-    env_file:
-      - container.env
+    init: true
+    restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
-    networks:
-      - spliit_network
-
-  db:
-    image: postgres:latest
-    expose:
-      - 5432
-    env_file:
-      - container.env
-    volumes:
-      - ./postgres-data:/var/lib/postgresql/
+    ports:
+      - "127.0.0.1:${APP_PORT:-3000}:3000"
+    environment:
+      TZ: UTC
+      POSTGRES_PRISMA_URL: postgresql://room:${DB_PASSWORD:?required}@db:5432/room
+      APP_ORIGIN: ${APP_ORIGIN:?required}
+      ADMIN_SLUG: ${ADMIN_SLUG:-}
+      ADMIN_LOGIN: ${ADMIN_LOGIN:?required}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}
+      VISION: "${VISION:-0}"
+      VISION_URL: ${VISION_URL:-https://api.deepseek.com/chat/completions}
+      VISION_MODEL: ${VISION_MODEL:-deepseek-flash}
+      VISION_KEY: ${VISION_KEY:-}
     healthcheck:
-      test: ['CMD-SHELL', 'pg_isready -U postgres']
-      interval: 5s
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1))"]
+      start_period: 90s
+      interval: 30s
       timeout: 5s
-      retries: 5
-    networks:
-      - spliit_network
-
-networks:
-  spliit_network:
-    driver: bridge
+      retries: 3
+volumes:
+  ledger: {}
