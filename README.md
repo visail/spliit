@@ -1,8 +1,14 @@
 # Spliit 合租账本
 
+此分支提供合租账本服务端及 Tailscale Funnel 部署指南；Android 测试 APK 单独交付。新版识图增加发送确认和同账本截图去重。
+
 基于 [spliit-app/spliit](https://github.com/spliit-app/spliit/tree/f293974bb3f0da063c1ced76a4abeb48eddee1e3) 的 roommate 分支，保留 Sebastien Castiel 和贡献者的 MIT 许可证与署名。原说明见 README.upstream.md，部署本分支请使用本页。
 
 适合小型合租家庭。沿用上游 React Button、Input、Card、Tailwind 样式、图标、next-intl 消息、Prisma 迁移和 Group / Participant / Expense / ExpensePaidFor 表。room/ui.jsx 为专用简体中文页面，复用 src/lib/balances.ts 和 shares.ts。仅运行 room/server.mjs，旧 Next 页面、链接编辑、CSV 导出、tRPC、S3、公开识图和定时接口均不挂载。请使用全新数据库和独立域名，不直接接入旧公开实例或并行启动 next。当前没有迁移旧账本成员身份的工具。
+
+## 快速开始 · Tailscale Funnel 公网入口
+
+先按下节更新配套服务端，再按[手机外网访问指南](android/network/README.md)配置专用 NAS 节点。Tailscale 与应用在同一宿主机时，用 `tailscale funnel --bg 3000` 将公网 HTTPS 443 转到本机 `127.0.0.1:3000`，用 `tailscale funnel status` 核对。容器独立网络请先看指南。将实际固定 HTTPS 源同时用于 APP_ORIGIN 和 APK。手机无需安装 Tailscale，任何人可以访问登录页，账本仍要求登录和成员授权。正式记账前先用测试账本完成移动数据验收。
 
 ## 首次部署
 
@@ -24,7 +30,7 @@ docker compose ps
 curl -fsS http://127.0.0.1:3000/health
 ```
 
-数据库只在 Compose 网络内，ledger 卷保存数据。应用默认只绑定 NAS 的 127.0.0.1:3000。让 NAS 反向代理通过独立 HTTPS 域名转发到此地址，保留 Origin、Cookie 和请求长度，限制请求体 3 MiB、禁用请求体日志及代理落盘缓存，仅向家庭私网或 VPN 开放。建议代理按客户端限速。不要把数据库映射到公网。若只从本机或 SSH 隧道使用，可设 APP_ORIGIN=http://localhost:3000 并按该地址打开。Android Chrome 通过受信任的 HTTPS 访问，可添加至主屏幕，需联网，离线不缓存账本。
+数据库只在 Compose 网络内，ledger 卷保存数据。应用默认只绑定 NAS 的 127.0.0.1:3000。默认由 Tailscale Funnel 转发到此地址。如另加反向代理，请保留 Origin、Cookie 和请求长度，限制请求体 3 MiB、禁用请求体日志及代理落盘缓存。仅需私网访问时可改用 Serve。建议代理按客户端限速。不要把数据库映射到公网。若只从本机或 SSH 隧道使用，可设 APP_ORIGIN=http://localhost:3000 并按该地址打开。Android Chrome 通过受信任的 HTTPS 访问，可添加至主屏幕，需联网，离线不缓存账本。
 
 应用等待数据库健康后自动执行 prisma migrate deploy、room/schema.sql 和月结补跑。定时器与 Web 在同一进程，单实例即可。健康检查包含数据库读取与上次任务结果。Compose 的 restart 处理进程退出，持续 unhealthy 需检查数据库和容器日志。更新前备份，更新后重新运行 up 命令。不要执行 down -v。
 

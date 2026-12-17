@@ -1,0 +1,7 @@
+{
+  "groups": {"group:roommates": ["a@example.com", "b@example.com"]},
+  "tagOwners": {"tag:ledger": ["autogroup:admin"]},
+  "grants": [
+    {"src":["group:roommates"],"dst":["tag:ledger"],"ip":["tcp:443"]}
+  ]
+}

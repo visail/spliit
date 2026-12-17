@@ -1,0 +1,5 @@
+# Secondary explicit bind for WireGuard only. Start after wg0, filter forwarded traffic.
+services:
+  app:
+    ports:
+      - "10.77.0.2:3000:3000"

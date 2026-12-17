@@ -1,12 +1,45 @@
 import assert from 'node:assert/strict'
 import { randomUUID as uuid } from 'node:crypto'
 import { once } from 'node:events'
+import { readFileSync } from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
 import { chromium } from 'playwright'
 import sharp from 'sharp'
 
 assert.equal(process.env.ROOM_TEST, 'disposable')
-const origin = 'http://127.0.0.1:3000',
+const tls = process.env.ROOM_TLS_DIR
+const proxy = tls
+  ? https
+      .createServer(
+        {
+          cert: readFileSync(tls + '/leaf.pem'),
+          key: readFileSync(tls + '/leaf.key'),
+        },
+        (req, res) => {
+          const upstream = http.request(
+            {
+              host: '127.0.0.1',
+              port: 3000,
+              path: req.url,
+              method: req.method,
+              headers: req.headers,
+            },
+            (reply) => {
+              res.writeHead(reply.statusCode, reply.headers)
+              reply.pipe(res)
+            },
+          )
+          upstream.on('error', () => {
+            res.writeHead(502)
+            res.end()
+          })
+          req.pipe(upstream)
+        },
+      )
+      .listen(3443, '127.0.0.1')
+  : null
+const origin = tls ? 'https://127.0.0.1:3443' : 'http://127.0.0.1:3000',
   password = uuid(),
   user = 'a' + uuid().slice(0, 8)
 Object.assign(process.env, {
@@ -61,7 +94,9 @@ const mock = http
     )
   })
   .listen(3077, '127.0.0.1')
-let server, browser
+let server,
+  browser,
+  rejectNext = false
 const close = async () => {
   server.close()
   server.closeAllConnections()
@@ -77,7 +112,9 @@ try {
     const p = await browser.newPage({ viewport: { width: 390, height: 844 } })
     p.setDefaultTimeout(5000)
     p.on('pageerror', (e) => console.error(e.message))
-    p.on('dialog', (d) => d.accept())
+    p.on('dialog', (d) =>
+      rejectNext ? ((rejectNext = false), d.dismiss()) : d.accept(),
+    )
     await p.goto(origin)
     await p.fill('[name=login]', login)
     await p.fill('[name=password]', password)
@@ -99,6 +136,12 @@ try {
       { op, ...data },
     )
   const a = await session(user)
+  const cookie = (await a.context().cookies()).find((x) => x.name === 'aa')
+  assert.ok(
+    cookie.httpOnly && cookie.sameSite === 'Strict' && cookie.secure === !!tls,
+  )
+  assert.equal(await a.evaluate(() => document.cookie.includes('aa=')), false)
+  console.log('cookie flags OK', tls ? 'HTTPS proxy' : 'HTTP loopback')
   await a.fill('[name=name]', '测试合租')
   await a.getByText('创建账本').click()
   await a.locator('[name=amount]').waitFor()
@@ -112,7 +155,16 @@ try {
       me: { pid: B },
     } = await call(b, 'book', { g })
   const other = await call(a, 'create', { name: '另一本' })
-  for (const op of ['book', 'invite', 'scan', 'post', 'sent', 'received'])
+  for (const op of [
+    'book',
+    'invite',
+    'prepareScan',
+    'scan',
+    'post',
+    'sent',
+    'received',
+    'leave',
+  ])
     assert.equal(await call(b, op, other), 403)
   assert.equal(await call(b, 'invite', { g }), 403)
   console.log('sessions + isolation OK')
@@ -211,24 +263,58 @@ try {
     a
       .locator('input[type=file]')
       .setInputFiles({ name: 'fake.png', mimeType: 'image/png', buffer })
+  assert.equal(await call(b, 'prepareScan', { g, pid: A }), 403)
+  assert.equal(
+    await call(b, 'scan', { g, pid: A, data: buffer.toString('base64') }),
+    403,
+  )
+  assert.equal(
+    (
+      await a.request.post(origin + '/api', {
+        data: { op: 'home' },
+        headers: { Origin: 'https://other.invalid' },
+      })
+    ).status(),
+    403,
+  )
+  rejectNext = true
+  await upload()
+  assert.equal(calls, 0)
   await upload()
   await a.waitForFunction(
     () => document.querySelector('[name=amount]').value === '12.34',
   )
   await upload()
   await a.getByText(/这张图已上传/).waitFor()
+  assert.equal((await read()).rows.length, 5)
+  rejectNext = true
+  await a.getByText('核对并记账').click()
+  assert.equal((await read()).rows.length, 5)
+  await a.getByText('核对并记账').click()
+  await a.waitForFunction(
+    () => document.querySelector('[name=amount]').value === '',
+  )
+  assert.equal((await read()).rows.length, 6)
+  const [saved] = (
+    await pool.query('select digest from posting where digest is not null')
+  ).rows
+  assert.deepEqual(
+    await call(b, 'post', { ...item, key: uuid(), digest: saved.digest }),
+    { alreadyPosted: true },
+  )
   mode = '退款'
   await upload()
   await a.getByText(/未能识别/).waitFor()
   assert.equal(await a.inputValue('[name=amount]'), '')
   mode = 'bad'
   assert.equal(
-    await call(b, 'scan', { g, data: buffer.toString('base64') }),
+    await call(b, 'scan', { g, pid: B, data: buffer.toString('base64') }),
     403,
   )
-  assert.equal(await call(b, 'scan', { g, data: 'AAAA' }), 403)
+  assert.equal(await call(b, 'scan', { g, pid: B, data: 'AAAA' }), 403)
   assert.equal(calls, 4)
-  assert.equal((await read()).rows.length, 5)
+  assert.equal((await read()).rows.length, 6)
+  console.log('preflight + cancel + confirm + digest dedup + Origin OK')
   console.log('mock vision + duplicate + manual fallback OK')
   assert.equal((await a.request.get(origin + '/health')).status(), 200)
   assert.equal((await a.request.get(origin + '/api/trpc')).status(), 404)
@@ -278,9 +364,15 @@ try {
   assert.deepEqual(await call(c, 'leave', other), {})
   assert.equal(await call(c, 'book', other), 403)
   console.log('multi-month catchup + partial and final confirmation + leave OK')
+  await c.getByText(/· 退出$/).click()
+  await c.locator('[name=login]').waitFor()
+  assert.equal(await call(c, 'book', other), 401)
+  assert.ok(!(await c.context().cookies()).some((x) => x.name === 'aa'))
+  console.log('logout cookie removal OK')
 } finally {
   await browser?.close()
   server?.close()
+  proxy?.close()
   mock.close()
   await pool.end()
 }

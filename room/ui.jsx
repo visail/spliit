@@ -16,6 +16,7 @@ async function api(op, data = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, op }),
   })
+  if (r.status === 401) location.reload()
   if (!r.ok) throw Error()
   return r.json()
 }
@@ -48,6 +49,10 @@ function App() {
     M('')
     try {
       const r = await api(op, { g, ...data })
+      if (r.alreadyPosted) {
+        M(t('alreadyPosted'))
+        return
+      }
       if (op === 'logout') {
         location.reload()
         return
@@ -151,7 +156,11 @@ function App() {
           </details>
           {book && (
             <>
-              <Entry key={g} {...{ book, g, run, t }} />
+              <Entry
+                label={home.groups.find((x) => x.g === g)?.name}
+                key={g}
+                {...{ book, g, run, t }}
+              />
               <h2>{t('bills')}</h2>
               {!book.bills.length && <p>{t('pending')}</p>}
               {book.bills.map(({ period, snapshot }) => {
@@ -278,7 +287,7 @@ function App() {
     </>
   )
 }
-function Entry({ book, g, run, t }) {
+function Entry({ label, book, g, run, t }) {
   const form = useRef(),
     key = useRef(crypto.randomUUID())
   const [status, set] = useState(''),
@@ -288,7 +297,11 @@ function Entry({ book, g, run, t }) {
   async function scan(e) {
     const file = e.target.files[0]
     e.target.value = ''
-    if (!file) return
+    if (
+      !file ||
+      !confirm([book.me.login + ' · ' + label, t('sendImage')].join('\n'))
+    )
+      return
     L(true)
     D()
     set(t('reading'))
@@ -296,13 +309,18 @@ function Entry({ book, g, run, t }) {
     f.amount.value = f.title.value = ''
     try {
       if (file.size > 2097152) throw Error()
+      const pid = book.me.pid
+      await api('prepareScan', { g, pid })
+      if (form.current !== f) return
       const reader = new FileReader()
       const data = await new Promise((resolve, reject) => {
         reader.onload = () => resolve(reader.result.split(',')[1])
         reader.onerror = reject
         reader.readAsDataURL(file)
       })
-      const r = await api('scan', { g, data })
+      if (form.current !== f) return
+      const r = await api('scan', { g, data, pid })
+      if (form.current !== f) return
       f.amount.value = (r.amount / 100).toFixed(2)
       f.title.value = r.title
       f.day.value = r.day
@@ -324,6 +342,7 @@ function Entry({ book, g, run, t }) {
           <I
             disabled={busy}
             type="file"
+            data-room-scan="ready"
             accept="image/png,image/jpeg,image/webp"
             onChange={scan}
           />
@@ -429,7 +448,8 @@ function Entry({ book, g, run, t }) {
     </Card>
   )
 }
-navigator.serviceWorker?.register('/sw.js')
+if (!navigator.userAgent.includes('RoomLedger/'))
+  navigator.serviceWorker?.register('/sw.js')
 createRoot(document.getElementById('app')).render(
   <NextIntlClientProvider
     messages={messages}

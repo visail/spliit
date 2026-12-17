@@ -57,6 +57,7 @@ async function api(q, b, req, res) {
     await q('select login from ticket where token=$1 and expires>now()', sid)
   )[0]?.login
   async function sign(login) {
+    await q('delete from ticket where token=$1', sid)
     const value = token()
     await q(
       "insert into ticket values($1,$2,now()+interval '12 hours')",
@@ -101,11 +102,20 @@ async function api(q, b, req, res) {
     check((await q('select pid from member where g=$1', invite.g)).length < 50)
     return add(q, user, invite.g, false)
   }
-  check(user)
   if (b.op === 'logout') {
+    res.setHeader(
+      'Set-Cookie',
+      'aa=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/' +
+        (origin.protocol === 'https:' ? '; Secure' : ''),
+    )
     await q('delete from ticket where token=$1', sid)
     return {}
   }
+  if (!user && b.op !== 'home') {
+    res.statusCode = 401
+    throw Error()
+  }
+  check(user)
   if (b.op === 'home')
     return {
       user,
@@ -193,6 +203,18 @@ async function api(q, b, req, res) {
         .regex(/^[a-f0-9]{64}$/)
         .optional()
         .parse(b.digest)
+      // The group row is locked above, including competing submissions by roommates.
+      if (
+        b.digest &&
+        (
+          await q(
+            'select 1 from posting p join "Expense" e using(id) where e."groupId"=$1 and p.digest=$2 and not exists(select 1 from posting x where x.reversal=p.id) limit 1',
+            g,
+            b.digest,
+          )
+        ).length
+      )
+        return { alreadyPosted: true }
       return post(q, g, me, b, people)
     }
     case 'sent':
@@ -215,7 +237,11 @@ async function api(q, b, req, res) {
       )
       return {}
     }
+    case 'prepareScan':
+      check(enabled() && b.pid === me.pid)
+      return { ready: true }
     case 'scan': {
+      check(b.pid === me.pid)
       check(enabled())
       await q('select pg_advisory_xact_lock(82004)')
       const [quota] = await q(
@@ -349,7 +375,7 @@ export async function start(port = 3000) {
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify(result))
       } catch {
-        res.statusCode = 403
+        if (res.statusCode !== 401) res.statusCode = 403
         res.end('{}')
       }
     },
