@@ -26,3 +26,8 @@ blob-report
 *.tsbuildinfo
 .DS_Store
 npm-debug.log*
+
+.env*
+*.env
+.git
+*.dump

@@ -1,410 +1,78 @@
-[<img alt="Spliit" height="60" src="https://github.com/spliit-app/spliit/blob/main/public/logo-with-text.png?raw=true" />](https://spliit.app)
+# Spliit 合租账本
 
-Spliit is a free and open source alternative to Splitwise. You can either use the official instance at [Spliit.app](https://spliit.app), or deploy your own instance:
+基于 [spliit-app/spliit](https://github.com/spliit-app/spliit/tree/f293974bb3f0da063c1ced76a4abeb48eddee1e3) 的 roommate 分支，保留 Sebastien Castiel 和贡献者的 MIT 许可证与署名。原说明见 README.upstream.md，部署本分支请使用本页。
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fspliit-app%2Fspliit&project-name=my-spliit-instance&repository-name=my-spliit-instance&stores=%5B%7B%22type%22%3A%22postgres%22%7D%5D&)
+适合小型合租家庭。沿用上游 React Button、Input、Card、Tailwind 样式、图标、next-intl 消息、Prisma 迁移和 Group / Participant / Expense / ExpensePaidFor 表。room/ui.jsx 为专用简体中文页面，复用 src/lib/balances.ts 和 shares.ts。仅运行 room/server.mjs，旧 Next 页面、链接编辑、CSV 导出、tRPC、S3、公开识图和定时接口均不挂载。请使用全新数据库和独立域名，不直接接入旧公开实例或并行启动 next。当前没有迁移旧账本成员身份的工具。
 
-## Features
+## 首次部署
 
-- [x] Create a group and share it with friends
-- [x] Create expenses with description
-- [x] Display group balances
-- [x] Create reimbursement expenses
-- [x] Progressive Web App
-- [x] Select all/no participant for expenses
-- [x] Split expenses unevenly [(#6)](https://github.com/spliit-app/spliit/issues/6)
-- [x] Mark a group as favorite [(#29)](https://github.com/spliit-app/spliit/issues/29)
-- [x] Tell the application who you are when opening a group [(#7)](https://github.com/spliit-app/spliit/issues/7)
-- [x] Assign a category to expenses [(#35)](https://github.com/spliit-app/spliit/issues/35)
-- [x] Search for expenses in a group [(#51)](https://github.com/spliit-app/spliit/issues/51)
-- [x] Upload and attach images to expenses [(#63)](https://github.com/spliit-app/spliit/issues/63)
-- [x] Create expense by scanning a receipt [(#23)](https://github.com/spliit-app/spliit/issues/23)
-
-### Possible incoming features
-
-- [ ] Ability to create recurring expenses [(#5)](https://github.com/spliit-app/spliit/issues/5)
-- [ ] Import expenses from Splitwise [(#22)](https://github.com/spliit-app/spliit/issues/22)
-
-## Stack
-
-- [Next.js](https://nextjs.org/) for the web application
-- [TailwindCSS](https://tailwindcss.com/) for the styling
-- [shadcn/UI](https://ui.shadcn.com/) for the UI components
-- [Prisma](https://prisma.io) to access the database
-- [Vercel](https://vercel.com/) for hosting (application and database)
-
-## Contribute
-
-The project is open to contributions. Feel free to open an issue or even a pull-request! 
-Join the discussion in [the Spliit Discord server](https://discord.gg/YSyVXbwvSY).
-
-### Contribute financially
-
-Spliit is free, open source, and has no ads. Hosting, database and API costs are
-paid for by donations. If you want to help keep it that way, you can:
-
-- 🧡 [Support us on Open Collective](https://opencollective.com/spliit) — recurring or one-time,
-  with a public and transparent ledger of what comes in and what it is spent on, or
-- 💜 [Sponsor me (Sebastien)](https://github.com/sponsors/scastiel).
-
-Contributions of any size are appreciated, and so is simply telling people about
-the project.
-
-### Translation
-
-The project's translations are managed using [our Weblate project](https://hosted.weblate.org/projects/spliit/spliit/). 
-You can easily add missing translations to the project or even add a new language!
-Here is the current state of translation:
-
-<a href="https://hosted.weblate.org/engage/spliit/">
-<img src="https://hosted.weblate.org/widget/spliit/spliit/multi-auto.svg" alt="Translation status" />
-</a>
-
-## Run locally
-
-1. Clone the repository (or fork it if you intend to contribute)
-2. Start a PostgreSQL server. You can run `./scripts/start-local-db.sh` if you don’t have a server already.
-3. Copy the file `.env.example` as `.env`
-4. Run `npm install` to install dependencies. This will also apply database migrations and update Prisma Client.
-5. Run `npm run dev` to start the development server
-
-## End-to-end tests
-
-The Playwright suite in `e2e/` drives a real browser against the app running in
-Docker, so it exercises the same image users deploy. It needs Docker and a free
-port 3000, and nothing else — the stack builds itself from your checkout and
-throws its database away afterwards.
+需要 Docker Engine、Compose v2、可拉取 Node 24 与 PostgreSQL 17 镜像的 NAS。首次构建需联网安装依赖。进入源码根目录运行
 
 ```sh
-npm run e2e
+umask 077
+cp room.env.example .env
+openssl rand -hex 32
+openssl rand -hex 24
 ```
 
-That builds the image, starts app + PostgreSQL from `compose.e2e.yaml`, waits
-for `/api/health/readiness`, runs the suite and tears everything down. It never
-touches your development stack or `./postgres-data`.
-
-While writing tests it is quicker to keep the stack up:
+将两次输出分别填入 .env 的 DB_PASSWORD（仅用随机十六进制以免 URL 转义）和 ADMIN_PASSWORD。ADMIN_LOGIN 用 1–24 个汉字、字母、数字、下划线或短横线。APP_ORIGIN 写实际 HTTPS 站点源，包含非标准端口，不带路径。不要提交或分享 .env，限制 NAS 管理权限。管理员只在空库初始化，后续改环境变量不会重置密码，保持同一登录名。备份凭据，目前无自助找回、移交管理员或代确认。
 
 ```sh
-npm run e2e:up                  # build and start, then leave it running
-npm run e2e:test -- --ui        # iterate (also --headed, --grep, --debug)
-npm run e2e:report              # open the HTML report of the last run
-npm run e2e:down                # stop and delete the test database
+docker compose config --quiet
+docker compose up -d --build
+docker compose ps
+curl -fsS http://127.0.0.1:3000/health
 ```
 
-`--ui` opens Playwright's UI mode, where you can pick tests, watch them run and
-step through a trace. It does not start the stack itself, so run `npm run e2e:up`
-first.
+数据库只在 Compose 网络内，ledger 卷保存数据。应用默认只绑定 NAS 的 127.0.0.1:3000。让 NAS 反向代理通过独立 HTTPS 域名转发到此地址，保留 Origin、Cookie 和请求长度，限制请求体 3 MiB、禁用请求体日志及代理落盘缓存，仅向家庭私网或 VPN 开放。建议代理按客户端限速。不要把数据库映射到公网。若只从本机或 SSH 隧道使用，可设 APP_ORIGIN=http://localhost:3000 并按该地址打开。Android Chrome 通过受信任的 HTTPS 访问，可添加至主屏幕，需联网，离线不缓存账本。
 
-If port 3000 is already taken — by `npm run dev`, for instance — set
-`E2E_HOST_PORT` on every command of the session, including the test run:
+应用等待数据库健康后自动执行 prisma migrate deploy、room/schema.sql 和月结补跑。定时器与 Web 在同一进程，单实例即可。健康检查包含数据库读取与上次任务结果。Compose 的 restart 处理进程退出，持续 unhealthy 需检查数据库和容器日志。更新前备份，更新后重新运行 up 命令。不要执行 down -v。
+
+## 使用与权限
+
+- 管理员登录后创建账本，展开「账本和成员管理」生成 24 小时一次性邀请码，私下交给室友。新室友输入独立用户名、至少 12 位密码及邀请码。已有账户先登录再加入。邀请码即加入凭证，发错后请等其失效。每本最多 50 个历史成员。仅创建者可邀请，成员可读全组并代录组内实际付款人，明细保留录入者。退组前须结清本人的未确认转账和涉及自己的开放月份，账本所有者不能退出，已退账户不能自行重新加入该本。
+- 仅人民币。金额 0.01 至 1,000,000 元，整数分存储。水电全填 1，日用品不参与者填 0，房租按任意正整数比填写，如 3、7 或 3333、6667，每人最多一百万份。日期按北京时间，限 2000 年起至今天。提交前核对，刷新查看他人最新记录。请求键与录入者联合去重，网络结果不明时先刷新核对，重新打开表单会生成新键。
+- 密码使用随机盐 scrypt。会话 12 小时，HttpOnly、SameSite Strict，HTTPS 下 Secure，退出后服务端撤销。仅接受同源 JSON 写入，单实例每分钟最多 300 次 API、其中登录和加入合计 20 次，最多 64 个连接。适合互信小组，无实时推送和大数据分页。
+
+## 结算口径
+
+按 Asia/Shanghai（现代北京时间 UTC+8）自然月，数据库与进程使用 UTC。每月 1 日 00:05 起检查上月，每 15 秒轮询。启动时从创建月或最早补录月开始逐月补齐，空月也留记录。账本行锁串行化入账和出单，账本与月份联合主键，明细、整数分余额快照与转账建议在同一事务写入。按上游最大余数算法和原记录 ID 分尾差。净额为实付减应摊，正数应收。只记录转账，付款人标记已转后，指定收款人才能确认到账。两端身份固定，时间只写一次。无待确认转账才算完成。
+
+- 未付始终留在原单，新单不重复滚入。确认不新增支出，原有 isReimbursement 也排除。旧单已付款或尚未付款都不会因更正自动抵销，按各单分别确认。
+- 已封账月份补录保留原交易日，计入首个未封账月。原单快照原样保存。原录入人或所有者在「录入与更正」全额冲销并写原因，负数在当前月按原分摊和尾差反向入账，关联原 ID、人员、时间，不改旧单。部分退款或改错时再记正确净额，说明中注明原记录。冲销要求原付款和分摊成员仍在组内，退组前先处理退款。实际确认有误需双方线下核对，系统不提供撤回或伪造确认。
+- 示例：1 月 A 付 100 元两人均摊，B 欠 A 50 元。2 月全额退款则 2 月 A 欠 B 50 元。1 月单即使未付也保持原状态。
+
+## 可选截图识别
+
+默认 VISION=0。启用需设置 VISION=1、VISION_KEY，并确认 VISION_URL 为可信 HTTPS 完整 Chat Completions 地址，VISION_MODEL 默认 deepseek-flash。重新运行 docker compose up -d。选择图片即同意将压缩图发往配置服务，其留存政策由该服务决定。请先遮挡姓名、账号、单号等。不会读取支付账户、自动入账或切换模型。仅接受单帧 JPEG、PNG、WebP，前端 2 MiB，服务端约 2 MiB、1200 万像素以内，去元数据并压缩至不超过 960×1280。应用不保存图片，仅保存摘要与扫描时间等，组内相同文件再次成功识别时提示，裁剪或重新编码可能绕过重复提示。每人每分钟 3 次、全站滚动 24 小时 60 次（含失败），并发 2，12 秒超时，最多 180 输出 token。
+
+按 [视觉文档](https://api-docs.deepseek.com/guides/vision/) 与 [JSON 模式](https://api-docs.deepseek.com/guides/json_mode/) 使用 base64 image_url 和 json_object。只接纳符合结构、状态、类型、金额和日期要求的成功消费。模型可能误判，不能作为支付凭证，务必人工核对。异常时手填。应用不记录图片、密钥、单号或模型响应。只验证了合成图与模拟协议，未发送真实图片或调用付费接口。
+
+## 备份和恢复
+
+定期在私有目录备份，另存加密副本，保护会话和密码哈希。恢复到独立空卷、同版代码的新项目，使用原管理员名称，避免覆盖生产数据。示例在原目录执行，恢复项目使用不同端口并单独配置访问源。
 
 ```sh
-E2E_HOST_PORT=3100 npm run e2e             # one-shot
-E2E_HOST_PORT=3100 npm run e2e:up          # or, for the iteration loop
-E2E_HOST_PORT=3100 npm run e2e:test -- --ui
-E2E_HOST_PORT=3100 npm run e2e:down
+umask 077
+docker compose exec -T db pg_dump -U room -d room -Fc > room.dump
+docker compose exec -T db pg_restore -l < room.dump > /dev/null
+docker compose -p roomrestore up -d --wait db
+docker compose -p roomrestore exec -T db pg_restore -U room -d room --no-owner --exit-on-error < room.dump
+docker compose -p roomrestore exec -T db psql -U room -d room -c 'TRUNCATE ticket, invitation'
+APP_PORT=3001 APP_ORIGIN=http://localhost:3001 docker compose -p roomrestore up -d --build
 ```
 
-The same suite runs in GitHub Actions from the **E2E** workflow, which can be
-triggered manually and runs automatically on release tags.
+核对历史账单、未付和最近明细后再切换反向代理。恢复演练时勿对外开放。
 
-## Run in a container
+## 开发验证
 
-1. Run `npm run build-image` to build the docker image from the Dockerfile
-2. Copy the file `container.env.example` as `container.env`
-3. Run `npm run start-container` to start the postgres and the spliit2 containers
-4. You can access the app by browsing to http://localhost:3000
-
-## Run with Docker compose
-
-This is a sample `docker-compose.yml` file that you can use to deploy this web app.
-
-```yaml
-name: spliit
-
-services:
-  app:
-    image: ghcr.io/spliit-app/spliit:latest
-    user: "1000:1000" # change to your user id or remove if you want root
-    ports:
-      - "8080:3000/tcp"
-    environment:
-      POSTGRES_PRISMA_URL: postgresql://spliit:spliit@database:5432/spliit
-      POSTGRES_URL_NON_POOLING: postgresql://spliit:spliit@database:5432/spliit
-    volumes:
-      - ./app/cache:/usr/app/.next/cache
-    depends_on:
-      - database
-    networks:
-      - spliit
-
-  database:
-    image: postgres:17.3
-    user: "1000:1000" # same as above
-    environment:
-      POSTGRES_USER: spliit
-      POSTGRES_PASSWORD: spliit
-      POSTGRES_DB: spliit
-    volumes:
-      - ./database/data:/var/lib/postgresql/data
-    networks:
-      - spliit
-
-networks:
-  spliit:
-```
-
-The web app will then be available on your host at http://localhost:8080/.
-
-You can use named volumes in place of bind mounts if you prefer not having
-data stored inside local directories.
-
-## Health check
-
-The application has a health check endpoint that can be used to check if the application is running and if the database is accessible.
-
-- `GET /api/health/readiness` or `GET /api/health` - Check if the application is ready to serve requests, including database connectivity.
-- `GET /api/health/liveness` - Check if the application is running, but not necessarily ready to serve requests.
-
-## Configuration
-
-Every variable below is read at runtime. For a container deployment, set them in
-`container.env` or pass them with `docker run -e`; no rebuild is required, which
-means the published image can be configured by whoever runs it.
-
-### Application URL
-
-Set `BASE_URL` to the public URL your instance is reachable at. It is used for
-metadata, the sitemap, `robots.txt`, and to accept server actions sent to that
-host.
-
-```.env
-BASE_URL=https://spliit.example.com
-```
-
-Defaults to `http://localhost:3000`.
-
-### Default currency
-
-Set `DEFAULT_CURRENCY_CODE` to pre-select a currency on the new-group form.
-
-```.env
-DEFAULT_CURRENCY_CODE=EUR
-```
-
-Defaults to `USD`.
-
-### Migrating from the `NEXT_PUBLIC_*` variables
-
-Earlier versions used `NEXT_PUBLIC_`-prefixed variables for the settings above
-and for the opt-in feature flags below. Next.js **inlines those into the app at
-build time**, so in a prebuilt image — like the published one — they are frozen
-at whatever the release build used and setting them at runtime does nothing. The
-runtime variables replace them:
-
-| Old (build-time)                       | New (runtime)              |
-| -------------------------------------- | -------------------------- |
-| `NEXT_PUBLIC_BASE_URL`                 | `BASE_URL`                 |
-| `NEXT_PUBLIC_DEFAULT_CURRENCY_CODE`    | `DEFAULT_CURRENCY_CODE`    |
-| `NEXT_PUBLIC_ENABLE_EXPENSE_DOCUMENTS` | `ENABLE_EXPENSE_DOCUMENTS` |
-| `NEXT_PUBLIC_ENABLE_RECEIPT_EXTRACT`   | `ENABLE_RECEIPT_EXTRACT`   |
-| `NEXT_PUBLIC_ENABLE_CATEGORY_EXTRACT`  | `ENABLE_CATEGORY_EXTRACT`  |
-
-**The old variables still work** — the runtime variant simply takes precedence
-when both are set, so there is nothing you have to change immediately. They
-remain the right choice if you build your own image and want a setting baked in.
-To migrate, drop the `NEXT_PUBLIC_` prefix and set the variable wherever your
-container gets its environment.
-
-## Opt-in features
-
-### Expense documents
-
-Spliit offers users to upload images (to an AWS S3 bucket) and attach them to expenses. To enable this feature:
-
-- Follow the instructions in the _S3 bucket_ and _IAM user_ sections of [next-s3-upload](https://next-s3-upload.codingvalue.com/setup#s3-bucket) to create and set up an S3 bucket where images will be stored.
-- Update your environments variables with appropriate values:
-
-```.env
-ENABLE_EXPENSE_DOCUMENTS=true
-S3_UPLOAD_KEY=AAAAAAAAAAAAAAAAAAAA
-S3_UPLOAD_SECRET=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
-S3_UPLOAD_BUCKET=name-of-s3-bucket
-S3_UPLOAD_REGION=us-east-1
-```
-
-You can also use other S3 providers by providing a custom endpoint:
-
-```.env
-S3_UPLOAD_ENDPOINT=http://localhost:9000
-```
-
-### Group deletion
-
-You can let users delete their groups. Deleting a group only schedules it for
-deletion: it can be restored for 30 days. Groups whose grace period has ended
-are then permanently deleted, along with their uploaded documents, by
-`GET /api/cron/purge-deleted-groups`, which has to be called on a schedule
-(daily is enough). Without that scheduled call, nothing is ever deleted, which
-is why the feature is disabled by default.
-
-To enable it, set both variables below, then schedule the call:
-
-```.env
-ENABLE_GROUP_DELETION=true
-CRON_SECRET=a-long-random-string
-```
+用 Node 24、npm 11、独立空测试库和 Chromium。仅对一次性测试库设置 POSTGRES_PRISMA_URL，清除 POSTGRES_URL_NON_POOLING，测试占用 3000 和 3077 端口。切勿指向正式数据库。
 
 ```sh
-curl -H "Authorization: Bearer $CRON_SECRET" https://your-instance/api/cron/purge-deleted-groups
+npm ci
+npm run build
+node_modules/.bin/prisma migrate deploy
+ROOM_TEST=disposable CHROMIUM=/usr/bin/chromium node --import tsx room/test.mjs
 ```
 
-On Vercel, `vercel.json` already schedules this call daily as a
-[cron job](https://vercel.com/docs/cron-jobs), which sends the header
-automatically. The response lists the purged groups; it has a 500 status when
-some failed, in which case they are retried on the next call.
-
-Once its deletion date has passed, a group can no longer be restored, even if
-it has not been purged yet. If you disable the feature later, groups that were
-already scheduled can still be restored, and are still purged as long as the
-call keeps being made.
-
-If expense documents are enabled, the S3 credentials also need the
-`s3:DeleteObject` permission on the bucket.
-
-### Create expense from receipt
-
-You can offer users to create expense by uploading a receipt. This feature relies on a [vision-capable OpenAI model](https://platform.openai.com/docs/guides/vision) and a public S3 storage endpoint.
-
-To enable the feature:
-
-- You must enable expense documents feature as well (see section above). That might change in the future, but for now we need to store images to make receipt scanning work.
-- Subscribe to OpenAI API and get access to a vision-capable model (you might need to buy credits in advance).
-- Update your environment variables with appropriate values:
-
-```.env
-ENABLE_RECEIPT_EXTRACT=true
-OPENAI_API_KEY=XXXXXXXXXXXXXXXXXXXXXXXXXXXX
-```
-
-The model defaults to `gpt-5-nano` and can be changed with the optional `OPENAI_MODEL_RECEIPT_EXTRACT` variable — a larger model reads poor-quality photos more reliably, at a higher price per scan.
-
-### Deduce category from title
-
-You can offer users to automatically deduce the expense category from the title. Since this feature relies on a OpenAI subscription, follow the signup instructions above and configure the following environment variables:
-
-```.env
-ENABLE_CATEGORY_EXTRACT=true
-OPENAI_API_KEY=XXXXXXXXXXXXXXXXXXXXXXXXXXXX
-```
-
-The model defaults to `gpt-5-nano` and can be changed with the optional `OPENAI_MODEL_CATEGORY_EXTRACT` variable.
-
-### Using another OpenAI-compatible provider
-
-Both AI features above talk to the official OpenAI API by default. Set the optional `OPENAI_BASE_URL` variable to point them at a self-hosted or alternative provider instead:
-
-```.env
-OPENAI_BASE_URL=http://localhost:11434/v1
-OPENAI_MODEL_RECEIPT_EXTRACT=name-of-a-vision-model
-OPENAI_MODEL_CATEGORY_EXTRACT=name-of-a-text-model
-```
-
-Whichever provider you choose has to support the `json_schema` response format ([structured outputs](https://platform.openai.com/docs/guides/structured-outputs)), and the receipt feature additionally needs image input. If a response does not match the expected schema, the app reports that nothing could be extracted rather than filling the form with guesses.
-
-If your environment file was created on Windows, make sure it uses **LF line endings**. A trailing carriage return makes `OPENAI_API_KEY` fail authentication and silently switches feature flags off.
-
-### Analytics
-
-Spliit can report anonymous usage events to an analytics service. **It is disabled by default**: nothing is loaded and nothing is sent unless you select a provider.
-
-Select one with `ANALYTICS_PROVIDER`. The variables are read on the server, so a single Docker image can be configured when the container starts.
-
-Several providers can be listed, comma-separated, and every event is reported to each of them. That is how to try a new service next to the one you already use, or to watch what is sent while keeping the real one:
-
-```.env
-ANALYTICS_PROVIDER=plausible,umami
-```
-
-#### `console` — see what would be reported
-
-Logs every event to the browser console and sends nothing anywhere. Useful while developing, and the shortest example of what a provider looks like.
-
-```.env
-ANALYTICS_PROVIDER=console
-```
-
-#### `plausible`
-
-Reports to [Plausible](https://plausible.io), a privacy-friendly, cookie-free analytics service. No extra dependency is installed: the provider is a script tag and a function call.
-
-```.env
-ANALYTICS_PROVIDER=plausible
-PLAUSIBLE_DOMAIN=your-domain.com
-```
-
-For a self-hosted Plausible instance, point at it with `PLAUSIBLE_HOST`:
-
-```.env
-PLAUSIBLE_HOST=https://plausible.your-domain.com
-```
-
-Ad blockers drop requests to known analytics hosts. To avoid that, serve the script and the event endpoint from your own origin by adding [rewrites](https://nextjs.org/docs/app/api-reference/config/next-config-js/rewrites) in `next.config.mjs` and pointing the provider at them:
-
-```.env
-PLAUSIBLE_SCRIPT_URL=/js/script.manual.js
-PLAUSIBLE_API_URL=/proxy/api/event
-```
-
-#### `umami`
-
-Reports to [Umami](https://umami.is), a privacy-friendly, cookie-free analytics service that is open source and runs on PostgreSQL if you self-host it. Like the Plausible provider, it is a script tag and a function call: no dependency is installed. Umami's tracker would also send the page title and same-origin referrers, which on group pages carry the group name and possibly a group ID; the provider drops both.
-
-```.env
-ANALYTICS_PROVIDER=umami
-UMAMI_WEBSITE_ID=your-website-id
-```
-
-The script is loaded from Umami Cloud by default. For a self-hosted instance, point at its script:
-
-```.env
-UMAMI_SCRIPT_URL=https://umami.your-domain.com/script.js
-```
-
-To serve the script and the event endpoint from your own origin (see the Plausible section for why), add the rewrites and tell the tracker where events go — `UMAMI_HOST_URL` is the base the tracker appends `/api/send` to:
-
-```.env
-UMAMI_SCRIPT_URL=/js/umami.js
-UMAMI_HOST_URL=/proxy/umami
-```
-
-```js
-// next.config.mjs — with your own instance in place of cloud.umami.is if you self-host
-async rewrites() {
-  return [
-    { source: '/js/umami.js', destination: 'https://cloud.umami.is/script.js' },
-    { source: '/proxy/umami/api/send', destination: 'https://cloud.umami.is/api/send' },
-  ]
-},
-```
-
-#### What is reported
-
-Pageviews for a handful of pages, and one event per significant action: creating and updating a group, creating, updating and deleting an expense, attaching a document, scanning a receipt, and exporting expenses.
-
-**Group and expense IDs are never sent.** They are the capability to read someone's group, so `/groups/<id>/expenses` is reported as `/groups/[groupId]/expenses`. Anonymization happens in one place, `anonymizePath` in `src/lib/analytics/`, between the call sites and every provider, and the event types forbid properties that are not explicitly declared — so leaking an ID is a compile error rather than a review question.
-
-Pages are tracked explicitly, with `<TrackPage path="…" />`. A new route reports nothing until someone adds it, which keeps that a deliberate decision.
-
-This is unrelated to the group activity log (the _Activity_ tab), which is stored in your own database and is a product feature rather than analytics.
-
-#### Adding a provider
-
-Providers live in `src/lib/analytics/providers/`. Copy `console.tsx`, then register the new one in three places: `provider-ids.ts`, `registry.ts`, and `config.ts` (to map its environment variables to options). The last two are type-checked against the first, so `npm run check-types` tells you exactly what is missing.
-
-A provider supplies a transport — where events go — and optionally a `Script` component if it needs to load an SDK.
-
-## License
-
-MIT, see [LICENSE](./LICENSE).
+云端通过 PostgreSQL 19 beta 临时进程、390×844 Chromium 独立会话和本地模拟 API 测试。覆盖同时提交、重复请求、跨组拒绝、跨月和尾差、00:05 边界、启动补跑、两阶段确认、部分结清、退组、截图失败和重复图。数据库停启后复核最终 6 条入账、4 张账单、3 笔到账。Compose 文件通过 compose-spec JSON Schema；云端缺少 Docker，未验证镜像启动、PostgreSQL 17 容器、NAS、备份恢复演练、安卓真机安装或真实 API。

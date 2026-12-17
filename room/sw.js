@@ -1,0 +1,1 @@
+self.addEventListener('fetch',event=>{if(event.request.mode==='navigate')event.respondWith(fetch(event.request).catch(()=>new Response('请联网后刷新',{headers:{'Content-Type':'text/plain;charset=UTF-8'}})))})
