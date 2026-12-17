@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.spliit.ledger",
+      "sha256_cert_fingerprints": [
+        "BE:0F:DB:B0:46:46:AB:34:F5:8F:D3:31:2E:33:17:E6:DE:41:ED:7C:F1:FB:24:2C:56:28:29:0F:67:73:2F:52"
+      ]
+    }
+  }
+]

@@ -71,7 +71,7 @@ export function summarize(rows) {
 }
 export async function settle(now = new Date()) {
   const cut = local(new Date(+now - 300000)).slice(0, 7)
-  for (const { g } of (await pool.query('select g from member where owner'))
+  for (const { g } of (await pool.query('select distinct g from member'))
     .rows) {
     await tx(async (q) => {
       await q('select id from "Group" where id=$1 for update', g)

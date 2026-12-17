@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID as uuid } from 'node:crypto'
 import { once } from 'node:events'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { chromium } from 'playwright'
 import sharp from 'sharp'
 
@@ -108,19 +110,40 @@ try {
     executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
     args: ['--disable-dev-shm-usage'],
   })
-  async function session(login, code) {
-    const p = await browser.newPage({ viewport: { width: 390, height: 844 } })
-    p.setDefaultTimeout(5000)
+  async function session(login, initial) {
+    const p = await (
+      await browser.newContext({ viewport: { width: 390, height: 844 } })
+    ).newPage()
+    p.setDefaultTimeout(10000)
     p.on('pageerror', (e) => console.error(e.message))
     p.on('dialog', (d) =>
       rejectNext ? ((rejectNext = false), d.dismiss()) : d.accept(),
     )
     await p.goto(origin)
     await p.fill('[name=login]', login)
-    await p.fill('[name=password]', password)
-    if (code) await p.fill('[name=code]', code)
+    await p.fill('[name=password]', initial || password)
+
     await p.getByText('进入账本').click()
     await p.getByText(/· 退出$/).waitFor()
+    if (initial) {
+      await p.getByText('首次登录，请设置新密码').waitFor()
+      assert.equal(
+        await p.evaluate(
+          async () =>
+            (
+              await fetch('/api', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ op: 'shareSession' }),
+              })
+            ).status,
+        ),
+        403,
+      )
+      await p.fill('[name=password]', password)
+      await p.getByText('保存新密码').click()
+      await p.getByText('暂无账本，请联系管理员分配。').waitFor()
+    }
     return p
   }
   const call = (p, op, data = {}) =>
@@ -142,11 +165,73 @@ try {
   )
   assert.equal(await a.evaluate(() => document.cookie.includes('aa=')), false)
   console.log('cookie flags OK', tls ? 'HTTPS proxy' : 'HTTP loopback')
-  await a.fill('[name=name]', '测试合租')
-  await a.getByText('创建账本').click()
+  const manage = await a.context().newPage()
+  manage.setDefaultTimeout(9000)
+  manage.on('dialog', (d) => d.accept())
+  await manage.goto(origin + '/admin')
+  await manage.fill('#login [name=login]', user)
+  await manage.fill('#login [name=password]', password)
+  await manage.click('#login button')
+  await manage.locator('#panel').waitFor()
+  async function admin(op, data = {}, p = manage) {
+    return p.evaluate(
+      async (b) => {
+        const r = await fetch('/admin/api', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(b),
+        })
+        return r.ok ? await r.json() : r.status
+      },
+      { op, ...data },
+    )
+  }
+  await manage.fill('#create input', '测试合租')
+  await manage.click('#create button')
+  await manage.waitForFunction(
+    () => document.querySelector('[name=g]').options.length === 1,
+  )
+  const g = (await admin('list')).groups[0].id
+  await manage.selectOption('#access [name=login]', user)
+  await manage.click('[value=assign]')
+  await manage.waitForFunction(() =>
+    document.querySelector('#accounts').textContent.includes('测试合租'),
+  )
+  await a.reload()
   await a.locator('[name=amount]').waitFor()
-  const { g } = (await call(a, 'home')).groups[0]
-  const b = await session('b' + user, (await call(a, 'invite', { g })).code)
+  async function register(login) {
+    await manage.fill('#register input', login)
+    await manage.click('#register button')
+    await manage.locator('#secret').waitFor()
+    const pass = await manage.locator('#secret').textContent()
+    await manage.click('#hide')
+    return session(login, pass)
+  }
+  const b = await register('b' + user)
+  assert.deepEqual((await call(b, 'home')).groups, [])
+  for (const op of [
+    'list',
+    'register',
+    'create',
+    'assign',
+    'remove',
+    'revoke',
+    'disable',
+    'reset',
+  ])
+    assert.equal(await admin(op, { login: user, g }, b), 401)
+  assert.equal((await admin('list')).members.length, 1)
+  assert.equal(await admin('login', { login: 'b' + user, password }, b), 403)
+  for (const op of ['create', 'invite', 'join', 'register', 'assign', 'remove'])
+    assert.equal(await call(b, op, { g }), 403)
+  assert.equal(await call(b, 'book', { g }), 403)
+  await admin('assign', { login: 'b' + user, g })
+  assert.ok(!(await admin('list')).accounts.some((a) => a.pwd || a.password))
+  await b.reload()
+  await b.locator('[name=amount]').waitFor()
+  console.log(
+    'admin UI, first password, isolation, legacy enrollment closed OK',
+  )
   await a.getByText('刷新', { exact: true }).click()
   const {
       me: { pid: A },
@@ -154,7 +239,8 @@ try {
     {
       me: { pid: B },
     } = await call(b, 'book', { g })
-  const other = await call(a, 'create', { name: '另一本' })
+  const other = await admin('create', { name: '另一本' })
+  await admin('assign', { ...other, login: user })
   for (const op of [
     'book',
     'invite',
@@ -228,7 +314,7 @@ try {
   assert.equal(await call(b, 'leave', { g }), 403)
   await call(a, 'post', { ...item, key: uuid() })
   const original = rows.find((x) => x.title === '水电')
-  await call(a, 'post', {
+  await call(b, 'post', {
     g,
     key: uuid(),
     title: '退款',
@@ -280,9 +366,79 @@ try {
   rejectNext = true
   await upload()
   assert.equal(calls, 0)
-  await upload()
+  async function share(p, sealed = false, bad = false) {
+    await p.evaluate(async () => {
+      await navigator.serviceWorker.ready
+    })
+    await p.waitForFunction(() => !!navigator.serviceWorker.controller)
+    await Promise.all([
+      p.waitForNavigation({ waitUntil: 'domcontentloaded' }),
+      p.evaluate(
+        async ({ b64, sealed, bad }) => {
+          let data = Uint8Array.from(atob(b64), (x) => x.charCodeAt(0)),
+            action = '/share'
+          if (bad) data.fill(0)
+          if (sealed) {
+            const key = crypto.getRandomValues(new Uint8Array(32)),
+              iv = crypto.getRandomValues(new Uint8Array(12))
+            const aes = await crypto.subtle.importKey(
+              'raw',
+              key,
+              'AES-GCM',
+              false,
+              ['encrypt'],
+            )
+            data = await crypto.subtle.encrypt(
+              { name: 'AES-GCM', iv },
+              aes,
+              data,
+            )
+            const enc = (x) =>
+              btoa(String.fromCharCode(...x))
+                .replaceAll('+', '-')
+                .replaceAll('/', '_')
+                .replaceAll('=', '')
+            action += '#sealed=' + enc(key) + '.' + enc(iv)
+          }
+          const form = document.createElement('form'),
+            input = document.createElement('input')
+          form.action = action
+          form.method = 'POST'
+          form.enctype = 'multipart/form-data'
+          input.type = 'file'
+          input.name = 'receipt'
+          const transfer = new DataTransfer()
+          transfer.items.add(
+            new File([data], 'test.png', { type: 'image/png' }),
+          )
+          input.files = transfer.files
+          form.append(input)
+          document.body.append(form)
+          form.submit()
+        },
+        { b64: buffer.toString('base64'), sealed, bad },
+      ),
+    ])
+  }
+  const guest = await browser.newPage()
+  await guest.goto(origin)
+  await share(guest)
+  await guest.getByText(/请先登录并完成改密/).waitFor({ timeout: 5000 })
+  await guest.close()
+  await share(a, false, true)
+  await a.getByText(/图片无效或已过期/).waitFor()
+  await share(a)
+  await a.getByText('丢弃图片').click()
+  assert.equal(calls, 0)
+  await share(a, true)
+  await a.getByText(/使用分享图识别/).waitFor()
+  await a.getByText('测试合租', { exact: true }).click()
+  await a.getByText('使用分享图识别 · 测试合租').click()
   await a.waitForFunction(
     () => document.querySelector('[name=amount]').value === '12.34',
+  )
+  console.log(
+    'SW navigation: guest rejected, malformed rejected, cancel, encrypted Android fixture, same-origin session OK',
   )
   await upload()
   await a.getByText(/这张图已上传/).waitFor()
@@ -323,10 +479,12 @@ try {
     false,
   )
   const group = other.g
-  const invite = await call(a, 'invite', other)
-  await call(b, 'join', { code: invite.code })
-  assert.equal(await call(b, 'join', { code: invite.code }), 403)
-  const c = await session('c' + user, (await call(a, 'invite', other)).code)
+  await admin('assign', { ...other, login: 'b' + user })
+  const c = await register('c' + user)
+  await admin('assign', { ...other, login: 'c' + user })
+  assert.deepEqual(await admin('remove', { g, login: 'b' + user }), {
+    blocked: true,
+  })
   const book = () => call(a, 'book', other)
   const { me, people } = await book()
   const weights = Object.fromEntries(people.map((p) => [p.pid, 1]))
@@ -361,7 +519,14 @@ try {
       .getByText(earlier.slice(0, 7) + ' · ' + (index ? '已结清' : '待结清'))
       .waitFor()
   }
-  assert.deepEqual(await call(c, 'leave', other), {})
+  await admin('remove', { ...other, login: 'c' + user })
+  await admin('remove', { ...other, login: 'b' + user })
+  assert.equal(await call(b, 'book', other), 403)
+  assert.equal((await call(b, 'book', { g })).me.pid, B)
+  await admin('revoke', { login: 'b' + user })
+  assert.equal(await call(b, 'book', { g }), 401)
+  assert.ok((await admin('list')).events.some((e) => e.action === 'remove'))
+  console.log('remove, retain other session, revoke and audit OK')
   assert.equal(await call(c, 'book', other), 403)
   console.log('multi-month catchup + partial and final confirmation + leave OK')
   await c.getByText(/· 退出$/).click()
@@ -369,6 +534,80 @@ try {
   assert.equal(await call(c, 'book', other), 401)
   assert.ok(!(await c.context().cookies()).some((x) => x.name === 'aa'))
   console.log('logout cookie removal OK')
+  const dal = await a.request.get(origin + '/.well-known/assetlinks.json', {
+    maxRedirects: 0,
+  })
+  assert.equal(dal.status(), 200)
+  assert.match(dal.headers()['content-type'], /^application\/json/)
+  assert.deepEqual(
+    await dal.json(),
+    JSON.parse(readFileSync('room/assetlinks.json', 'utf8')),
+  )
+  assert.match(dal.headers()['cache-control'], /no-store/)
+  assert.equal(
+    (
+      await a.request.post(origin + '/share', {
+        data: 'empty',
+        maxRedirects: 0,
+      })
+    ).status(),
+    303,
+  )
+  console.log('DAL served directly, no-store and network share rejected OK')
+  const profile = mkdtempSync(join(tmpdir(), 'twa-profile-'))
+  const openProfile = () =>
+    chromium.launchPersistentContext(profile, {
+      executablePath: process.env.CHROMIUM || '/usr/bin/chromium',
+      args: ['--disable-dev-shm-usage'],
+    })
+  let ctx = await openProfile()
+  try {
+    let p = await ctx.newPage()
+    await p.goto(origin)
+    await p.fill('[name=login]', 'b' + user)
+    await p.fill('[name=password]', password)
+    await p.getByText('进入账本').click()
+    await p.locator('[name=amount]').waitFor()
+    await ctx.close()
+    await close()
+    server = await start()
+    ctx = await openProfile()
+    p = await ctx.newPage()
+    await p.goto(origin)
+    await p.locator('[name=amount]').waitFor({ timeout: 9000 })
+    assert.equal((await call(p, 'book', { g })).me.pid, B)
+    await share(p, true)
+    await p.getByText('丢弃图片').waitFor({ timeout: 9000 })
+    const tab = await ctx.newPage()
+    await tab.goto(origin)
+    await tab.locator('[name=amount]').waitFor()
+    await call(tab, 'logout')
+    await call(tab, 'login', { login: user, password })
+    p.on('dialog', (d) => d.accept())
+    await p.getByText(/使用分享图识别/).click()
+    await p.getByText(/未能识别/).waitFor({ timeout: 6000 })
+    assert.equal(calls, 4)
+    console.log(
+      'browser profile + server restart + share reopen + cross-account rejection OK',
+    )
+    await call(tab, 'logout')
+    await call(tab, 'login', { login: 'b' + user, password })
+    await pool.query(
+      "update ticket set expires=now()-interval '1 second' where login=$1",
+      ['b' + user],
+    )
+    assert.equal(await call(tab, 'book', { g }), 401)
+    await call(tab, 'login', { login: 'b' + user, password })
+    await admin('disable', { login: 'b' + user })
+    assert.equal(await call(tab, 'book', { g }), 401)
+    assert.equal(await call(tab, 'login', { login: 'b' + user, password }), 403)
+    await admin('enable', { login: 'b' + user })
+    assert.equal(await call(tab, 'book', { g }), 401)
+    console.log('expired and disabled sessions invalidated OK')
+  } finally {
+    await ctx.close()
+    rmSync(profile, { recursive: true, force: true })
+  }
 } finally {
   await browser?.close()
   server?.close()

@@ -100,3 +100,8 @@ strong[role] {
 main button {
   min-height: 42px;
 }
+[hidden]{display:none!important}
+#panel button,#credential button,#login button{padding:8px 12px;margin:4px;border-radius:10px;background:#047857;color:white}
+#panel input,#login input{padding:10px;background:white;border:1px solid #a7c9bd;border-radius:8px}
+#panel select{max-width:100%}
+#credential{padding:12px;background:#fff4c6}

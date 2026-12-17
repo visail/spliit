@@ -31,3 +31,7 @@ npm-debug.log*
 *.env
 .git
 *.dump
+twa
+*.p12
+*.jks
+*.apk

@@ -49,92 +49,213 @@ async function add(q, name, g, owner) {
   )
   return { g }
 }
-async function api(q, b, req, res) {
-  const sid = hash(
-    req.headers.cookie?.match(/(?:^|; )aa=([a-f0-9]{64})(?:;|$)/)?.[1] || '',
-  )
-  let user = (
-    await q('select login from ticket where token=$1 and expires>now()', sid)
-  )[0]?.login
-  async function sign(login) {
-    await q('delete from ticket where token=$1', sid)
-    const value = token()
+async function administrate(q, b, user) {
+  check(user === env.ADMIN_LOGIN)
+  if (b.op === 'list')
+    return {
+      accounts: await q(
+        'select login,temporary,disabled from account order by login',
+      ),
+      groups: await q('select id,name from "Group" order by name'),
+      members: await q('select g,login,active from member'),
+      events: await q(
+        'select actor,action,subject,g,changed from access_audit order by id desc limit 30',
+      ),
+    }
+  let subject = null,
+    g = null,
+    temporary
+  if (b.op === 'create') {
+    g = uuid()
     await q(
-      "insert into ticket values($1,$2,now()+interval '12 hours')",
+      `insert into "Group"(id,name,currency,"currencyCode") values($1,$2,'¥','CNY')`,
+      g,
+      title.parse(b.name),
+    )
+  } else {
+    subject = loginName.parse(b.login)
+    if (b.op === 'register' || b.op === 'reset') {
+      check(subject !== user)
+      temporary = randomBytes(18).toString('base64url')
+      const pwd = await derive(temporary)
+      if (b.op === 'register')
+        await q(
+          "insert into account(login,pwd,temporary,valid_until) values($1,$2,true,now()+interval '24 hours')",
+          subject,
+          pwd,
+        )
+      else {
+        check(
+          (
+            await q(
+              "update account set pwd=$2,temporary=true,valid_until=now()+interval '24 hours' where login=$1 returning login",
+              subject,
+              pwd,
+            )
+          ).length,
+        )
+        await q('delete from ticket where login=$1', subject)
+      }
+    } else if (['disable', 'enable', 'revoke'].includes(b.op)) {
+      check(user !== subject)
+      check(
+        (
+          await q(
+            'select login from account where login=$1 for update',
+            subject,
+          )
+        ).length,
+      )
+      if (b.op !== 'revoke')
+        await q(
+          'update account set disabled=$2 where login=$1',
+          subject,
+          b.op === 'disable',
+        )
+      await q('delete from ticket where login=$1', subject)
+    } else {
+      check(['assign', 'remove'].includes(b.op))
+      g = z.uuid().parse(b.g)
+      check(
+        (await q('select id from "Group" where id=$1 for update', g)).length,
+      )
+      const [member] = await q(
+        'select pid,active from member where login=$1 and g=$2',
+        subject,
+        g,
+      )
+      if (b.op === 'assign') {
+        check(!member?.active)
+        check(
+          (await q('select pid from member where active and g=$1', g)).length <
+            50,
+        )
+        if (member)
+          await q('update member set active=true where pid=$1', member.pid)
+        else await add(q, subject, g, false)
+      } else {
+        check(member?.active)
+        const { pid } = member
+        const [pending] = await q(
+          `select 1 from transfer where g=$1 and received is null and $2 in(debtor,creditor) limit 1`,
+          g,
+          pid,
+        )
+        const [{ closed }] = await q(
+          'select max(period) closed from statement_aa where g=$1',
+          g,
+        )
+        if (
+          pending ||
+          (await entries(q, g)).some(
+            (x) =>
+              (!closed || x.period > closed) &&
+              (x.payer === pid || pid in x.weights),
+          )
+        )
+          return { blocked: true }
+        await q('update member set active=false where pid=$1', pid)
+      }
+    }
+  }
+  await q(
+    'insert into access_audit(actor,action,subject,g) values($1,$2,$3,$4)',
+    user,
+    b.op,
+    subject,
+    g,
+  )
+  return { temporary, g }
+}
+async function api(q, b, req, res) {
+  const admin = req.url === '/admin/api'
+  const name = admin ? 'ledgerAdmin' : 'aa'
+  const sid = hash(
+    req.headers.cookie?.match(
+      new RegExp('(?:^|; )' + name + '=([a-f0-9]{64})(?:;|$)'),
+    )?.[1] || '',
+  )
+  const cookie = (value, age) =>
+    res.setHeader(
+      'Set-Cookie',
+      name +
+        '=' +
+        value +
+        '; Max-Age=' +
+        age +
+        '; HttpOnly; SameSite=Strict; Path=' +
+        (admin ? '/admin' : '/') +
+        (origin.protocol === 'https:' ? '; Secure' : ''),
+    )
+  async function sign(login, temporary = false) {
+    await q('delete from ticket where token=$1', sid)
+    const value = token(),
+      age = temporary ? 900 : admin ? 3600 : 2592000
+    await q(
+      "insert into ticket(token,login,expires,management) values($1,$2,now()+$3*interval '1 second',$4)",
       hash(value),
       login,
+      age,
+      admin,
     )
-    res.setHeader(
-      'Set-Cookie',
-      'aa=' +
-        value +
-        '; Max-Age=43200; HttpOnly; SameSite=Strict; Path=/' +
-        (origin.protocol === 'https:' ? '; Secure' : ''),
-    )
+    cookie(value, age)
   }
   if (b.op === 'login') {
-    const name = loginName.parse(b.login)
-    const [{ pwd } = {}] = await q(
-      'select pwd from account where login=$1',
-      name,
+    const login = loginName.parse(b.login)
+    const [a] = await q(
+      'select pwd,temporary from account where login=$1 and not disabled and (valid_until is null or valid_until>now()) for update',
+      login,
     )
-    const actual = await derive(b.password, pwd?.split(':')[0])
-    check(pwd && timingSafeEqual(Buffer.from(actual), Buffer.from(pwd)))
-    await sign(name)
+    const actual = await derive(b.password, a?.pwd.split(':')[0])
+    check(a && timingSafeEqual(Buffer.from(actual), Buffer.from(a.pwd)))
+    if (admin) check(login === env.ADMIN_LOGIN && !a.temporary)
+    await sign(login, a.temporary)
     return {}
-  }
-  if (b.op === 'join') {
-    const [invite] = await q(
-      'delete from invitation where token=$1 and expires>now() returning g',
-      hash(b.code),
-    )
-    check(invite)
-    if (!user) {
-      user = loginName.parse(b.login)
-      await q(
-        'insert into account values($1,$2)',
-        user,
-        await derive(b.password),
-      )
-      await sign(user)
-    }
-    await q('select id from "Group" where id=$1 for update', invite.g)
-    check((await q('select pid from member where g=$1', invite.g)).length < 50)
-    return add(q, user, invite.g, false)
   }
   if (b.op === 'logout') {
-    res.setHeader(
-      'Set-Cookie',
-      'aa=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/' +
-        (origin.protocol === 'https:' ? '; Secure' : ''),
-    )
-    await q('delete from ticket where token=$1', sid)
+    await q('delete from ticket where token=$1 and management=$2', sid, admin)
+    cookie('', 0)
     return {}
   }
-  if (!user && b.op !== 'home') {
-    res.statusCode = 401
+  const [a] = await q(
+    'select login,temporary from ticket join account using(login) where token=$1 and management=$2 and expires>now() and not disabled and (valid_until is null or valid_until>now())',
+    sid,
+    admin,
+  )
+  if (!a) {
+    if (b.op !== 'home') res.statusCode = 401
     throw Error()
   }
-  check(user)
+  const user = a.login
+  if (admin) return administrate(q, b, user)
+  if (a.temporary) {
+    if (b.op === 'home') return { user, change: true, groups: [] }
+    check(b.op === 'change')
+    const [old] = await q(
+      'select pwd from account where login=$1 and temporary and exists(select 1 from ticket where token=$2) for update',
+      user,
+      sid,
+    )
+    check(old && (await derive(b.password, old.pwd.split(':')[0])) !== old.pwd)
+    check((await q('select 1 from ticket where token=$1', sid)).length)
+    await q(
+      'update account set pwd=$2,temporary=false,valid_until=null where login=$1',
+      user,
+      await derive(b.password),
+    )
+    await q('delete from ticket where login=$1', user)
+    await sign(user)
+    return {}
+  }
+  if (b.op === 'shareSession') return { scope: hash('share-only:' + sid) }
   if (b.op === 'home')
     return {
       user,
-      admin: user === env.ADMIN_LOGIN,
       groups: await q(
         'select g,name from member join "Group" on id=g where active and login=$1 order by name',
         user,
       ),
     }
-  if (b.op === 'create') {
-    check(user === env.ADMIN_LOGIN)
-    const id = uuid()
-    await q(
-      `insert into "Group"(id,name,currency,"currencyCode") values($1,$2,'¥','CNY')`,
-      id,
-      title.parse(b.name),
-    )
-    return add(q, user, id, true)
-  }
   const g = z.uuid().parse(b.g)
   check(
     (
@@ -161,40 +282,6 @@ async function api(q, b, req, res) {
         ),
         payments: await q('select * from transfer where g=$1', g),
       }
-    case 'invite': {
-      check(me.owner)
-      const code = token()
-      await q(
-        "insert into invitation values($1,$2,now()+interval '24 hours')",
-        hash(code),
-        g,
-      )
-      return { code, g }
-    }
-    case 'leave': {
-      check(!me.owner)
-      check(
-        !(
-          await q(
-            'select id from transfer where g=$1 and received is null and $2 in (debtor,creditor)',
-            g,
-            me.pid,
-          )
-        ).length,
-      )
-      const closed = (
-        await q('select max(period) m from statement_aa where g=$1', g)
-      )[0].m
-      check(
-        !(await entries(q, g)).some(
-          (x) =>
-            (!closed || x.period > closed) &&
-            (x.payer === me.pid || me.pid in x.weights),
-        ),
-      )
-      await q('update member set active=false where pid=$1', me.pid)
-      return {}
-    }
     case 'post': {
       z.uuid().parse(b.key)
       title.parse(b.title)
@@ -268,6 +355,13 @@ async function api(q, b, req, res) {
 }
 const assets = new Map(
   [
+    ['/admin', 'room/admin.html', 'text/html; charset=utf-8'],
+    ['/admin/app.js', 'room/admin.js', 'text/javascript'],
+    [
+      '/.well-known/assetlinks.json',
+      'room/assetlinks.json',
+      'application/json',
+    ],
     ['/', 'room/index.html', 'text/html; charset=utf-8'],
     ['/app.js', 'build/app.js', 'text/javascript'],
     ['/style.css', 'build/style.css', 'text/css'],
@@ -297,7 +391,7 @@ export async function start(port = 3000) {
     await q('select pg_advisory_xact_lock(82003)')
     if (!(await q('select 1 from account limit 1')).length)
       await q(
-        'insert into account values($1,$2)',
+        'insert into account(login,pwd) values($1,$2)',
         loginName.parse(env.ADMIN_LOGIN),
         await derive(env.ADMIN_PASSWORD),
       )
@@ -334,6 +428,10 @@ export async function start(port = 3000) {
       )
       res.setHeader('X-Content-Type-Options', 'nosniff')
       try {
+        if (req.url === '/share' && ['GET', 'POST'].includes(req.method)) {
+          res.writeHead(303, { Location: '/#invalid' })
+          return res.end()
+        }
         if (req.method === 'GET') {
           if (req.url === '/health') {
             check(ready)
@@ -350,7 +448,7 @@ export async function start(port = 3000) {
         }
         check(
           req.method === 'POST' &&
-            req.url === '/api' &&
+            ['/api', '/admin/api'].includes(req.url) &&
             req.headers.origin === origin.origin &&
             req.headers['content-type'] === 'application/json' &&
             ++count <= 300 &&
@@ -361,7 +459,7 @@ export async function start(port = 3000) {
         for await (const piece of req) raw += piece
         const b = JSON.parse(raw)
         check(b.op === 'scan' || raw.length < 16384)
-        if (['login', 'join'].includes(b.op)) check(++auth <= 20)
+        if (['login', 'change'].includes(b.op)) check(++auth <= 20)
         let result = await tx((q) => api(q, b, req, res))
         if (result.scan) {
           check(busy < 2)

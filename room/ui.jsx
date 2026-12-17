@@ -5,6 +5,7 @@ import { NextIntlClientProvider, useTranslations } from 'next-intl'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import messages from '../messages/zh-CN.json'
+import { clearShare, receiveShare, takeShare } from './shares'
 
 const money = (x) => '¥' + (x / 100).toFixed(2)
 const today = () => new Date(Date.now() + 28800000).toISOString().slice(0, 10)
@@ -16,7 +17,10 @@ async function api(op, data = {}) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, op }),
   })
-  if (r.status === 401) location.reload()
+  if (r.status === 401) {
+    clearShare()
+    location.reload()
+  }
   if (!r.ok) throw Error()
   return r.json()
 }
@@ -26,7 +30,7 @@ function App() {
     [g, G] = useState(''),
     [book, S] = useState(),
     [msg, M] = useState(''),
-    [code, C] = useState('')
+    [share, pending] = useState(null)
   const lock = useRef(false),
     generation = useRef(0)
   async function refresh(id) {
@@ -38,12 +42,36 @@ function App() {
     H(h)
     G(selected || '')
     S(data)
-    if (selected !== g) C('')
   }
   useEffect(() => {
+    receiveShare().then(pending)
     refresh().catch(() => H(null))
+    const clear = () => {
+      pending(null)
+      navigator.serviceWorker?.controller?.postMessage({ op: 'forget' })
+    }
+    const restore = (e) => {
+      if (e.persisted) location.reload()
+    }
+    addEventListener('pageshow', restore)
+    addEventListener('pagehide', clear)
+    return () => {
+      removeEventListener('pagehide', clear)
+      removeEventListener('pageshow', restore)
+    }
   }, [])
+  function discard() {
+    pending(null)
+    clearShare()
+  }
+  useEffect(() => {
+    if (typeof share === 'number') {
+      const timer = setTimeout(discard, Math.max(0, share - Date.now()))
+      return () => clearTimeout(timer)
+    }
+  }, [share])
   async function run(op, data = {}, after) {
+    if (['logout', 'login', 'change'].includes(op)) discard()
     if (lock.current) return
     lock.current = true
     M('')
@@ -57,13 +85,9 @@ function App() {
         location.reload()
         return
       }
-      if (op === 'invite') {
-        if (g === r.g) C(r.code)
-      } else {
-        await refresh(op === 'leave' ? '' : r.g || g)
-        after?.()
-        M(t('saved'))
-      }
+      await refresh(r.g || g)
+      after?.()
+      M(t('saved'))
     } catch {
       M(t('error'))
     } finally {
@@ -75,7 +99,7 @@ function App() {
       e.preventDefault()
       const form = e.currentTarget
       const d = Object.fromEntries(new FormData(form))
-      run(d.code ? 'join' : op, d, () => form.reset())
+      run(op, d, () => form.reset())
     }
   }
   const name = (id) => book.people.find((x) => x.pid === id)?.login
@@ -103,12 +127,30 @@ function App() {
               name="password"
               placeholder={t('password')}
             />
-            <I name="code" placeholder={t('new')} />
+
             <B>{t('enter')}</B>
           </form>
         </Card>
       )}
-      {home && (
+      {typeof share === 'string' && <p role="alert">{t(share)}</p>}
+      {home?.change && (
+        <Card>
+          <h2>{t('mustChange')}</h2>
+          <form onSubmit={submit('change')}>
+            <I
+              name="password"
+              autoComplete="new-password"
+              type="password"
+              minLength={12}
+              maxLength={128}
+              required
+              placeholder={t('password')}
+            />
+            <B>{t('change')}</B>
+          </form>
+        </Card>
+      )}
+      {home && !home.change && (
         <>
           <nav>
             {home.groups.map((x) => (
@@ -127,39 +169,22 @@ function App() {
               {t('refresh')}
             </B>
           </nav>
-          <details open={!g}>
-            <summary>{t('manage')}</summary>
-            {home.admin && (
-              <form onSubmit={submit('create')}>
-                <I name="name" required placeholder={t('book')} />
-                <B>{t('create')}</B>
-              </form>
-            )}
-            <form onSubmit={submit('join')}>
-              <I required name="code" placeholder={t('code')} />
-              <B>{t('join')}</B>
-            </form>
-            {book &&
-              (book.me.owner ? (
-                <>
-                  <B onClick={() => run('invite')}>{t('invite')}</B>
-                  <p>{code}</p>
-                </>
-              ) : (
-                <B
-                  variant="outline"
-                  onClick={() => confirm(t('leaveHint')) && run('leave')}
-                >
-                  {t('leave')}
-                </B>
-              ))}
-          </details>
+          {!g && <Card>{t('noBooks')}</Card>}
+          {typeof share === 'number' && (
+            <Card>
+              <strong>{t('incoming')}</strong>
+              <p>{book?.vision ? t('chooseBook') : t('noVision')}</p>
+              <B variant="outline" onClick={discard}>
+                {t('discard')}
+              </B>
+            </Card>
+          )}
           {book && (
             <>
               <Entry
                 label={home.groups.find((x) => x.g === g)?.name}
                 key={g}
-                {...{ book, g, run, t }}
+                {...{ book, g, run, t, share, discard }}
               />
               <h2>{t('bills')}</h2>
               {!book.bills.length && <p>{t('pending')}</p>}
@@ -287,7 +312,7 @@ function App() {
     </>
   )
 }
-function Entry({ label, book, g, run, t }) {
+function Entry({ label, book, g, run, t, share, discard }) {
   const form = useRef(),
     key = useRef(crypto.randomUUID())
   const [status, set] = useState(''),
@@ -295,20 +320,30 @@ function Entry({ label, book, g, run, t }) {
     [busy, L] = useState(false)
   const people = book.people.filter((x) => x.active)
   async function scan(e) {
-    const file = e.target.files[0]
-    e.target.value = ''
+    const shared = !e
+    let file = e?.target.files[0]
+    if (e) e.target.value = ''
     if (
-      !file ||
+      (!file && !shared) ||
       !confirm([book.me.login + ' · ' + label, t('sendImage')].join('\n'))
-    )
+    ) {
+      if (shared) discard()
       return
+    }
     L(true)
     D()
     set(t('reading'))
     const f = form.current
     f.amount.value = f.title.value = ''
     try {
-      if (file.size > 2097152) throw Error()
+      if (shared) {
+        try {
+          file = await takeShare()
+        } finally {
+          discard()
+        }
+      }
+      if (!file || file.size > 2097152) throw Error()
       const pid = book.me.pid
       await api('prepareScan', { g, pid })
       if (form.current !== f) return
@@ -335,6 +370,11 @@ function Entry({ label, book, g, run, t }) {
   return (
     <Card>
       <h2>{t('add')}</h2>
+      {typeof share === 'number' && book.vision && (
+        <B disabled={busy} onClick={() => scan()}>
+          {t('scanShared')} · {label}
+        </B>
+      )}
       {book.vision && (
         <details>
           <summary>{t('image')}</summary>
@@ -448,8 +488,6 @@ function Entry({ label, book, g, run, t }) {
     </Card>
   )
 }
-if (!navigator.userAgent.includes('RoomLedger/'))
-  navigator.serviceWorker?.register('/sw.js')
 createRoot(document.getElementById('app')).render(
   <NextIntlClientProvider
     messages={messages}
