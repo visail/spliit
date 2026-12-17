@@ -30,6 +30,7 @@ services:
       TZ: UTC
       POSTGRES_PRISMA_URL: postgresql://room:${DB_PASSWORD:?required}@db:5432/room
       APP_ORIGIN: ${APP_ORIGIN:?required}
+      ADMIN_SLUG: ${ADMIN_SLUG:-}
       ADMIN_LOGIN: ${ADMIN_LOGIN:?required}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?required}
       VISION: "${VISION:-0}"

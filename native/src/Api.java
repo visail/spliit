@@ -91,7 +91,38 @@ final class Api {
     }
   }
 
+  static class Upgrade extends IOException {}
+
+  boolean compatible;
+
+  private void checkServer() throws Exception {
+    HttpsURLConnection c =
+        (HttpsURLConnection) new URL(HOST + "/capabilities").openConnection(Proxy.NO_PROXY);
+    try {
+      c.setInstanceFollowRedirects(false);
+      c.setUseCaches(false);
+      c.setConnectTimeout(10000);
+      c.setReadTimeout(10000);
+      int status = c.getResponseCode();
+      if (status == 404) throw new Upgrade();
+      if (status != 200) throw new IOException();
+      try (InputStream in = c.getInputStream()) {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        for (int b; (b = in.read()) != -1; ) {
+          if (bytes.size() > 512) throw new IOException();
+          bytes.write(b);
+        }
+        if (!new JSONObject(bytes.toString("UTF-8")).optBoolean("flexibleSettlement"))
+          throw new Upgrade();
+      }
+      compatible = true;
+    } finally {
+      c.disconnect();
+    }
+  }
+
   JSONObject request(String op, JSONObject body) throws Exception {
+    if (!compatible && !op.equals("logout")) checkServer();
     body.put("op", op);
     HttpsURLConnection h =
         (HttpsURLConnection) new URL(HOST + "/api").openConnection(Proxy.NO_PROXY);

@@ -8,11 +8,11 @@ function clear() {
   hide()
   el('panel').hidden = true
   el('login').hidden = false
-  for (const k of ['accounts', 'events']) el(k).replaceChildren()
+  for (const k of ['accounts', 'events', 'archives']) el(k).replaceChildren()
   for (const s of document.querySelectorAll('select')) s.replaceChildren()
 }
 async function request(op, data = {}) {
-  const r = await fetch('/admin/api', {
+  const r = await fetch(location.pathname + '/api', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, op }),
@@ -28,7 +28,32 @@ function draw({ accounts, members, groups, events }) {
   const form = el('access').elements
   const name = (g) =>
     groups.find((x) => x.id === g)?.name + ' · ' + g.slice(0, 6)
-  for (const x of groups) form.g.add(new Option(name(x.id), x.id))
+  for (const x of groups) {
+    if (!x.archived_at) form.g.add(new Option(name(x.id), x.id))
+    const row = document.createElement('article'),
+      button = document.createElement('button')
+    row.textContent =
+      name(x.id) +
+      ' · ' +
+      x.snapshots +
+      ' 份快照' +
+      (x.archived_at ? ' · 已归档 ' : ' · 使用中 ')
+    button.textContent = x.archived_at ? '恢复账本' : '删除（归档）'
+    button.onclick = () => {
+      if (
+        !confirm(
+          x.archived_at
+            ? '恢复原成员权限与账本？'
+            : '归档后所有成员将不可见。保留账目、结算和成员，可恢复。',
+        )
+      )
+        return
+      if (prompt('再次输入完整账本名确认') !== x.name) return
+      run(x.archived_at ? 'restore' : 'archive', { g: x.id, name: x.name })
+    }
+    row.append(button)
+    el('archives').append(row)
+  }
   for (const a of accounts) {
     const login = a.login
     form.login.add(new Option(login, login))
@@ -92,7 +117,7 @@ async function run(op, data) {
       return
     }
     if (result.blocked) {
-      el('notice').textContent = '该成员涉及开放月份或未确认转账，不能移除。'
+      el('notice').textContent = '仍有待结算流水或结算中的批次，请先完成结算。'
       return
     }
     draw(op === 'list' ? result : await request('list'))

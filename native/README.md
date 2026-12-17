@@ -1,31 +1,10 @@
 # 合租账本 · 独立 Android 客户端
 
-适用于已运行 visail/spliit roommate a11bdfc7 的小型合租账本。用户端固定 https://ledger.visail.top ，沿用同一账号和 NAS 数据。包名 top.visail.flat，可与旧 TWA 共存。不同应用的登录状态相互独立，首次需要输入账号密码。临时密码需在应用中改为 12–128 字符的新密码。后台继续用浏览器访问 /admin。
+适用于已运行 visail/spliit native-ledger 1bf8c9b3 的小型合租账本。用户端固定 https://ledger.visail.top ，沿用同一账号和 NAS 数据。包名 top.visail.flat，可与旧 TWA 共存。不同应用的登录状态相互独立，首次需要输入账号密码。临时密码需在应用中改为 12–128 字符的新密码。后台继续用浏览器访问管理员配置的入口，默认 /admin。
 
 ## NAS 升级
 
-1. 在原 Compose 目录验证项目名、卷和备份空间。用原有 .env，勿把数据库密码、管理员凭据、域名隧道令牌或视觉密钥复制进源码。下面命令在维护窗口执行。先用旧版本备份到项目外，并确认目录仅管理员可读。
-
-   ```sh
-   umask 077
-   backup="$HOME/room-before-native-$(date +%Y%m%d-%H%M%S).dump"
-   docker compose exec -T db pg_dump -U room -d room -Fc > "$backup"
-   docker compose exec -T db pg_restore -l < "$backup" > /dev/null
-   ```
-
-2. 留存旧代码和镜像，解压本版源码到新目录。使用原项目名、原 ledger 卷、同一 .env 和同一数据库。确认 APP_ORIGIN=https://ledger.visail.top 无尾斜杠。Compose 默认项目名 spliit-room，若旧版显式使用 -p，则所有命令沿用该值。不可运行 down -v。保持 cloudflared 仅转发账本，宿主机目标为 127.0.0.1:3000，容器内须用受限网络地址。数据库及 NAS 管理口不对公网发布。保留 Origin、Cookie、Set-Cookie、Content-Length 和 JSON 请求体，关闭业务缓存、请求体日志，允许至少 3 MiB。原生应用无法完成网页验证码、重定向和 Cloudflare Access 互动登录，请先核查 /api 策略，后台可另行限制。无需调整 TWA 的 assetlinks。
-3. 在新目录使用原环境文件的绝对路径运行以下命令，前提是旧 db 健康且项目名一致。
-
-   ```sh
-   export ROOM_ENV=/absolute/path/to/original/.env
-   docker compose --env-file "$ROOM_ENV" config -q
-   docker compose --env-file "$ROOM_ENV" ps db
-   docker compose --env-file "$ROOM_ENV" up -d --no-deps --build app
-   docker compose --env-file "$ROOM_ENV" ps
-   curl -fsS http://127.0.0.1:3000/health
-   ```
-
-4. 启动自动执行原 Prisma 迁移及 room/schema.sql，仅为 posting 加可空 kind、memo。保留原表和账单，未分类的旧数据不补写。验证旧网页登录和已有账单，再侧载客户端。用两个临时成员与独立测试账本验证授权、分享前取消、确认入账、撤销登录和月结。回退时重新启用旧版 app，新列保留。若必须还原备份，先停止写入并备份升级后的数据，按根 README 恢复至隔离库核对，避免覆盖新增流水。
+请依照 [1.1 升级指南](../UPGRADE-1.1.md) 备份、升级并复核。请先更新服务器，旧测试签名无法覆盖安装。
 
 ## 使用和数据口径
 
@@ -37,7 +16,7 @@
 
 ## API 对照
 
-唯一入口为同源 POST /api，JSON 的 op 指定操作。沿用严格 Origin、Secure、HttpOnly、SameSite=Strict 和服务端有效期。无跨域放宽、原生绕过或管理接口。
+先通过同源 GET /capabilities 检查功能。业务入口为同源 POST /api，JSON 的 op 指定操作。沿用严格 Origin、Secure、HttpOnly、SameSite=Strict 和服务端有效期。无跨域放宽、原生绕过或管理接口。
 
 | 操作 | 适配 |
 | --- | --- |
@@ -46,6 +25,7 @@
 | mobileBook | 新增，传 g，沿用 book 归属检查，返回 me、people、vision、bills、payments 和 rows，每行增加 myShare 整数分 |
 | post | 可选 kind 为服务器字典中的一级/二级路径，memo 最长 100 字符。沿用原 UUID、权重、冲销和截图摘要去重 |
 | prepareScan、scan | 沿用 g 与 pid 预检和服务端限额，确认后才发送 base64 |
+| preview、issue、ack | 预览、冻结、本人确认，月报独立出账 |
 | sent、received | 原有付款、收款身份校验与幂等状态更新 |
 
 ## 构建与测试
@@ -71,4 +51,4 @@ bash native/tests/env.sh web
 bash native/tests/env.sh emulator
 ```
 
-预期输出与验收边界见 [验收记录](RESULTS.md)。暂缓统计图片导出、跨账本汇总和离线记账。大账本仍整本拉取，客户端响应上限 1600 万字符。
+预期输出与验收边界见 [1.1 验收记录](../ACCEPTANCE-1.1.md)。暂缓统计图片导出、跨账本汇总和离线记账。大账本仍整本拉取，客户端响应上限 1600 万字符。

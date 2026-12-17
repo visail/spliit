@@ -52,6 +52,7 @@ Object.assign(process.env, {
   VISION_KEY: uuid(),
   VISION_URL: 'http://127.0.0.1:3077/chat/completions',
 })
+const adminBase = '/' + (process.env.ADMIN_SLUG || 'admin')
 const { start } = await import('./server.mjs')
 const { settle, pool, local, summarize } = await import('./books.mjs')
 const today = local().slice(0, 10),
@@ -167,23 +168,25 @@ try {
   console.log('cookie flags OK', tls ? 'HTTPS proxy' : 'HTTP loopback')
   const manage = await a.context().newPage()
   manage.setDefaultTimeout(9000)
-  manage.on('dialog', (d) => d.accept())
-  await manage.goto(origin + '/admin')
+  manage.on('dialog', (d) =>
+    d.type() === 'prompt' ? d.accept('测试合租') : d.accept(),
+  )
+  await manage.goto(origin + adminBase)
   await manage.fill('#login [name=login]', user)
   await manage.fill('#login [name=password]', password)
   await manage.click('#login button')
   await manage.locator('#panel').waitFor()
   async function admin(op, data = {}, p = manage) {
     return p.evaluate(
-      async (b) => {
-        const r = await fetch('/admin/api', {
+      async ([base, b]) => {
+        const r = await fetch(base + '/api', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(b),
         })
         return r.ok ? await r.json() : r.status
       },
-      { op, ...data },
+      [adminBase, { op, ...data }],
     )
   }
   await manage.fill('#create input', '测试合租')
@@ -192,6 +195,18 @@ try {
     () => document.querySelector('[name=g]').options.length === 1,
   )
   const g = (await admin('list')).groups[0].id
+  assert.ok(
+    (await manage.context().cookies()).some(
+      (x) => x.name === 'ledgerAdmin' && x.path === adminBase && x.httpOnly,
+    ),
+  )
+  await manage.getByText('删除（归档）').click()
+  await manage.getByText('恢复账本').waitFor()
+  assert.ok((await admin('list')).groups[0].archived_at)
+  await manage.getByText('恢复账本').click()
+  await manage.getByText('删除（归档）').waitFor()
+  assert.equal((await admin('list')).groups[0].archived_at, null)
+  console.log('Admin scoped cookie and browser archive / restore OK')
   await manage.selectOption('#access [name=login]', user)
   await manage.click('[value=assign]')
   await manage.waitForFunction(() =>
@@ -295,8 +310,13 @@ try {
   assert.equal((await read()).bills.length, 0)
   await settle(new Date(first + 'T00:05:00+08:00'))
   await settle()
+  assert.equal((await read()).payments.length, 0)
+  await a.reload()
+  await a.getByText('测试合租', { exact: true }).click()
+  await a.getByText('预览立即结算').click()
+  await a.getByText('确认本人账目').waitFor()
   const before = await read()
-  assert.equal(before.bills.length, 1)
+  assert.equal(before.bills.length, 2)
   await close()
   server = await start()
   assert.deepEqual((await read()).bills, before.bills)
@@ -322,7 +342,10 @@ try {
     reversal: original.id,
   })
   const adjusted = await read()
-  assert.deepEqual(adjusted.bills, before.bills)
+  assert.deepEqual(
+    adjusted.bills.map((x) => x.snapshot),
+    before.bills.map((x) => x.snapshot),
+  )
   assert.equal(adjusted.rows[0].period, today.slice(0, 7))
   assert.equal(adjusted.rows[1].period, today.slice(0, 7))
   assert.ok(
@@ -334,7 +357,18 @@ try {
   await a.reload()
   await a.getByText('测试合租', { exact: true }).click()
   await a.getByText('确认到账').click()
-  await a.getByText(/已结清/).waitFor()
+  await a.getByText('确认到账', { exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(
+    (await read()).bills.find((x) => x.mode === 'batch').state,
+    '结算中',
+  )
+  const period = before.bills.find((x) => x.mode === 'batch').period
+  await call(b, 'ack', { g, period })
+  await a.getByText('确认本人账目').click()
+  await a
+    .getByText(/已结清/)
+    .first()
+    .waitFor()
   const received = (await read()).payments[0].received
   assert.ok(received)
   await call(a, 'received', { g, id })
@@ -506,6 +540,9 @@ try {
   )
   await close()
   server = await start()
+  assert.equal((await book()).payments.length, 0)
+  const { token } = await call(a, 'preview', other)
+  const issued = await call(a, 'issue', { ...other, token })
   const old = await book()
   assert.ok(old.bills.length >= 3)
   assert.equal(old.payments.length, 2)
@@ -513,12 +550,17 @@ try {
     const actor = (await call(b, 'book', other)).me.pid === r.debtor ? b : c
     await call(actor, 'sent', { g: group, id: r.id })
     await call(a, 'received', { g: group, id: r.id })
-    await a.reload()
-    await a.getByText('另一本', { exact: true }).click()
-    await a
-      .getByText(earlier.slice(0, 7) + ' · ' + (index ? '已结清' : '待结清'))
-      .waitFor()
+    assert.equal(
+      (await book()).bills.find((x) => x.period === issued.period).state,
+      '结算中',
+    )
   }
+  for (const p of [a, b, c])
+    await call(p, 'ack', { ...other, period: issued.period })
+  assert.equal(
+    (await book()).bills.find((x) => x.period === issued.period).state,
+    '已结清',
+  )
   await admin('remove', { ...other, login: 'c' + user })
   await admin('remove', { ...other, login: 'b' + user })
   assert.equal(await call(b, 'book', other), 403)

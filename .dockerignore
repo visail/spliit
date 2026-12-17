@@ -36,3 +36,4 @@ twa
 *.jks
 *.apk
 native/
+.env.slug-*

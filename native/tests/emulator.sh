@@ -10,7 +10,11 @@ if [ "$(adb shell getprop sys.boot_completed 2>/dev/null |tr -d '\r')" = 1 ];the
 echo BOOTED
 tail -c 350 "$d/fixture"
 adb reverse tcp:3443 tcp:3443
-adb shell input keyevent 82
+for i in {1..80};do
+ if adb shell service check input | grep -q ": found" && adb shell service check package | grep -q ": found" && adb shell input keyevent 82;then break;fi
+ sleep 4
+done
+if [[ ${BATCH_QA:-} == 1 ]]; then source native/tests/batch.sh; exit; fi
 bash native/tests/sender/build.sh >"$d/sender"
 adb install --no-incremental -r native/tests/sender/out/room.apk
 test -f native/tests/run.sh

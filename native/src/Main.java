@@ -128,6 +128,10 @@ public class Main extends Activity {
     if (dialog != null) dialog.dismiss();
     if (picker != null) picker.dismiss();
     root.setVisibility(View.VISIBLE);
+    boolean changingTab =
+        Arrays.asList("统计", "流水", "结算").contains(screen)
+            && Arrays.asList("统计", "流水", "结算").contains(id);
+    boolean animate = !id.equals(screen) && android.animation.ValueAnimator.areAnimatorsEnabled();
     screen = id;
     root.removeAllViews();
     scroll = new ScrollView(this);
@@ -136,6 +140,11 @@ public class Main extends Activity {
     page.setOrientation(1);
     page.setPadding(dp(10), dp(18), dp(10), dp(24));
     scroll.addView(page);
+    if (animate) {
+      scroll.setAlpha(0f);
+      scroll.setTranslationY(dp(6));
+      scroll.animate().alpha(1).translationY(0).setDuration(changingTab ? 120 : 180).start();
+    }
     root.postDelayed(
         () -> {
           if (id.equals(screen) && !isDestroyed()) Flavor.ready(this, id);
@@ -193,6 +202,22 @@ public class Main extends Activity {
                   busy = false;
                   if (isDestroyed()) {
                     clearImage();
+                    return;
+                  }
+                  if (e instanceof Api.Upgrade) {
+                    wipe();
+                    start("upgrade");
+                    txt(page, "请先升级账本服务", 24, ink, -1);
+                    hint(panel(), "当前地址未提供按需结算能力。请管理员升级 NAS 配套服务并核对反向代理。无需反复输入密码。");
+                    btn(
+                        page,
+                        "重新检查",
+                        true,
+                        () -> {
+                          if (api.signed()) refresh();
+                          else login(false);
+                        });
+                    if (api.signed()) btn(page, "退出", false, this::logout);
                     return;
                   }
                   if (!api.signed()) {
@@ -528,8 +553,28 @@ public class Main extends Activity {
           s,
           s.equals(tab),
           () -> {
-            tab = s;
-            detail();
+            if (s.equals(tab)) return;
+            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+              tab = s;
+              detail();
+              return;
+            }
+            ScrollView previous = scroll;
+            previous.animate().cancel();
+            previous
+                .animate()
+                .alpha(0)
+                .setDuration(70)
+                .withEndAction(
+                    () -> {
+                      if (previous != scroll || book == null || busy) {
+                        previous.setAlpha(1);
+                        return;
+                      }
+                      tab = s;
+                      detail();
+                    })
+                .start();
           });
     if (tab.equals("结算")) bills();
     else {
@@ -642,7 +687,14 @@ public class Main extends Activity {
         txt(h, "¥ " + money(amount), 17, purple, -2);
         hint(p, day + "   " + name(payer) + " 付  ·  " + kind);
         if (!memo.isEmpty()) hint(p, memo);
-        hint(p, "本人应摊 ¥" + money(e.optLong("myShare")) + "   结算期 " + e.optString("period"));
+        hint(
+            p,
+            "本人应摊 ¥"
+                + money(e.optLong("myShare"))
+                + "   结算期 "
+                + e.optString("period")
+                + " · "
+                + e.optString("state"));
       }
     }
     if (n == 0) {
@@ -735,12 +787,93 @@ public class Main extends Activity {
     txt(x, money(v), 16, ink, -1);
   }
 
+  void preview() {
+    final String g = gid();
+    call(
+        "preview",
+        obj("g", g),
+        x -> {
+          if (x.optInt("count") == 0) {
+            toast("暂无待结算流水");
+            return;
+          }
+          StringBuilder text =
+              new StringBuilder(
+                  x.optString("first")
+                      + " 至 "
+                      + x.optString("last")
+                      + " · "
+                      + x.optInt("count")
+                      + " 笔\n");
+          JSONObject amounts = x.optJSONObject("balances");
+          for (String id : keys(amounts)) {
+            JSONObject v = amounts.optJSONObject(id);
+            text.append(
+                name(id)
+                    + " 实付 "
+                    + money(v.optLong("paid"))
+                    + " 应摊 "
+                    + money(v.optLong("paidFor"))
+                    + " 净额 "
+                    + money(v.optLong("total"))
+                    + "\n");
+          }
+          for (JSONObject t : items(x.optJSONArray("plan")))
+            text.append(
+                name(t.optString("from"))
+                    + " → "
+                    + name(t.optString("to"))
+                    + " ¥"
+                    + money(t.optLong("amount"))
+                    + "\n");
+          text.append("仅冻结上述流水，不自动转款。所有参与人需本人确认。");
+          confirm(
+              "发起立即结算？",
+              text.toString(),
+              () ->
+                  call(
+                      "issue",
+                      obj("g", g, "token", x.optString("token")),
+                      r -> {
+                        if (r.optBoolean("stale")) toast("流水已变化，请重新预览并确认");
+                        open(group, "结算");
+                      }));
+        });
+  }
+
   void bills() {
+    btn(page, "预览立即结算", true, this::preview);
+    hint(page, "月报只对账。可合并多个月份，已在结算中的流水自动排除。");
+    btn(page, "刷新结算状态", false, () -> open(group, "结算"));
     if (book.optJSONArray("bills").length() == 0) hint(panel(), "暂无已出月结单");
     for (JSONObject b : items(book.optJSONArray("bills"))) {
       String period = b.optString("period");
       LinearLayout p = panel();
-      txt(p, period + " 月结", 19, ink, -1);
+      String mode = b.optString("mode");
+      String label =
+          mode.equals("batch")
+              ? "结算批次 · " + period.substring(1, 9)
+              : period + (mode.equals("report") ? " 月报" : " 旧制月结");
+      txt(p, label, 19, ink, -1);
+      hint(
+          p,
+          b.optString("state")
+              + " · "
+              + b.optJSONObject("snapshot").optJSONArray("rows").length()
+              + " 笔");
+      if (mode.equals("batch")) {
+        JSONObject frozen = b.optJSONObject("snapshot");
+        List<String> dates = new ArrayList<>();
+        for (JSONObject tx : items(frozen.optJSONArray("rows"))) dates.add(tx.optString("day"));
+        if (!dates.isEmpty())
+          hint(
+              p,
+              name(frozen.optString("actor"))
+                  + " 发起 · "
+                  + Collections.min(dates)
+                  + " 至 "
+                  + Collections.max(dates));
+      }
       JSONObject balances = b.optJSONObject("snapshot").optJSONObject("balances");
       for (String id : keys(balances)) {
         JSONObject v = balances.optJSONObject(id);
@@ -754,14 +887,14 @@ public class Main extends Activity {
                 + " 净额 "
                 + money(v.optLong("total")));
       }
-      boolean done = true;
+
       for (JSONObject t : items(book.optJSONArray("payments"))) {
         if (!period.equals(t.optString("period"))) continue;
         String a = t.optString("debtor"),
             z = t.optString("creditor"),
             line = name(a) + " → " + name(z) + "   ¥" + money(t.optLong("cents"));
         boolean sent = !t.isNull("sent"), received = !t.isNull("received");
-        done &= received;
+
         txt(p, line, 16, ink, -1);
         hint(p, received ? "到账 " + str(t, "received") : sent ? "已转 " + str(t, "sent") : "等待付款");
         if (!received && me().equals(sent ? z : a)) {
@@ -781,7 +914,28 @@ public class Main extends Activity {
                               x -> open(group, "结算"))));
         }
       }
-      hint(p, done ? "全部完成" : "待结清");
+      JSONArray waiting = b.optJSONArray("waiting");
+      if (waiting != null && waiting.length() > 0) {
+        StringJoiner names = new StringJoiner("、");
+        boolean mine = false;
+        for (int i = 0; i < waiting.length(); i++) {
+          String pid = waiting.optString(i);
+          names.add(name(pid));
+          mine |= pid.equals(me());
+        }
+        hint(p, "待本人确认 · " + names);
+        if (mine)
+          btn(
+              p,
+              "确认本人账目",
+              false,
+              () ->
+                  confirm(
+                      "核对无误？",
+                      "只确认本人的账目，转账与到账仍需单独登记。",
+                      () ->
+                          call("ack", obj("g", gid(), "period", period), r -> open(group, "结算"))));
+      }
     }
   }
 
@@ -1278,9 +1432,21 @@ public class Main extends Activity {
               if (z.optString("g").equals(id)) allowed = true;
             if (!allowed
                 || !membershipSame(x)
-                || !home.optString("user").equals(x.optString("user"))
-                || !screen.equals("entry") && !screen.equals("guide")) refresh();
-            else home = x;
+                || !home.optString("user").equals(x.optString("user"))) {
+              refresh();
+              return;
+            }
+            home = x;
+            if (group != null && screen.equals(tab) && book != null) {
+              call(
+                  "mobileBook",
+                  obj("g", id),
+                  updated -> {
+                    book = updated;
+                    detail();
+                  });
+            } else if (screen.equals("home")) list();
+            else if (screen.equals("mine")) mine();
           }
         },
         this::refresh);

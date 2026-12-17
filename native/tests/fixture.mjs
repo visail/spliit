@@ -19,6 +19,24 @@ Object.assign(process.env, {
   VISION_KEY: randomUUID(),
   VISION_URL: 'http://127.0.0.1:3077/chat/completions',
 })
+const custom = !process.argv.includes('--emulator')
+if (custom) {
+  const { initialize, prefix } = await import('../../room/slug.mjs')
+  const { writeFileSync } = await import('node:fs')
+  const f = d + '/install.env'
+  writeFileSync(f, 'KEEP=unchanged\nADMIN_SLUG=\n')
+  initialize(f)
+  const original = readFileSync(f, 'utf8')
+  initialize(f)
+  assert.ok(
+    readFileSync(f, 'utf8') === original &&
+      /^KEEP=unchanged\nADMIN_SLUG=[A-Za-z]{5}\n$/.test(original),
+  )
+  for (const value of ['admin', 'SHARE', '12', 'abcdef', '汉字'])
+    assert.throws(() => prefix(value))
+  process.env.ADMIN_SLUG = original.trim().split('=').at(-1)
+}
+const base = '/' + (process.env.ADMIN_SLUG || 'admin')
 const { pool, local, settle } = await import('../../room/books.mjs')
 const { start } = await import('../../room/server.mjs')
 const today = local().slice(0, 10),
@@ -35,7 +53,7 @@ insert into "Expense"(id,title,amount,"paidById","groupId","expenseDate") values
 insert into "ExpensePaidFor"("expenseId","participantId",shares) values('old','legacy',1);
 insert into posting(id,period) values('old','2020-01');
 insert into statement_aa(g,period,snapshot) values('00000000-0000-4000-8000-000000000000','2020-01','{"original":301}')`)
-const server = await start()
+let server = await start()
 assert.deepEqual(
   (
     await pool.query(
@@ -106,7 +124,7 @@ const tls = https
 function client(admin = false) {
   let cookie = ''
   return async (op, data = {}, expected = 200) => {
-    const resp = await fetch(origin + (admin ? '/admin/api' : '/api'), {
+    const resp = await fetch(origin + (admin ? base + '/api' : '/api'), {
       method: 'POST',
       headers: {
         Origin: origin,
@@ -244,8 +262,40 @@ if (!process.argv.includes('--emulator')) {
     bill.snapshot,
   )
   console.log('Cross-month reversal kept category and immutable statement OK')
+  const { legacy } = await import('./legacy.mjs')
+  await legacy({ a, b, user, other, manage, pool, previous, today })
+  const { exercise } = await import('./flexible.mjs')
+  await exercise({ a, b, manage, settle, pool, today, user, other })
+  for (const url of ['/admin', '/admin/app.js'])
+    assert.equal((await fetch(origin + url)).status, 404)
+  assert.equal(
+    (await fetch(origin + '/admin/api', { method: 'POST' })).status,
+    403,
+  )
+  assert.equal((await fetch(origin + base)).status, 200)
+  assert.equal((await fetch(origin + base + '/app.js')).status, 200)
+  assert.equal((await fetch(origin + '/capabilities')).status, 200)
+  await client(true)('login', { login: user, password }, 403)
+  await new Promise((resolve) => server.close(resolve))
+  server = await start()
+  assert.equal((await fetch(origin + base)).status, 200)
+  assert.ok((await manage('list')).accounts.length)
+  console.log(
+    'One-time admin prefix, old routes closed, user rejected, same prefix restart OK',
+  )
   await manage('revoke', { login: user })
   await a('mobileHome', {}, 401)
+  await new Promise((resolve) => server.close(resolve))
+  process.env.ADMIN_SLUG = ''
+  const fallback = await import('../../room/server.mjs?fallback')
+  server = await fallback.start()
+  assert.equal((await fetch(origin + base)).status, 404)
+  assert.equal((await fetch(origin + '/admin')).status, 200)
+  await new Promise((resolve) => server.close(resolve))
+  process.env.ADMIN_SLUG = base.slice(1)
+  server = await start()
+  await manage('list', {}, 401)
+  console.log('Previous admin ticket invalid after prefix switch and return OK')
   server.close()
   tls.close()
   mock.close()

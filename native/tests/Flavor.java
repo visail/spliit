@@ -37,6 +37,35 @@ final class Flavor {
     return false;
   }
 
+  static void next(Main m, int i) {
+    m.api.prefs.edit().putInt("step", i).commit();
+  }
+
+  static void issue(Main m, int n) {
+    if (n == 0) {
+      event(m, "preview timeout");
+      return;
+    }
+    if (m.dialog == null
+        || !m.dialog.isShowing()
+        || m.dialog.getWindow().getDecorView().getWidth() == 0) {
+      m.timer.postDelayed(() -> issue(m, n - 1), 500);
+      return;
+    }
+    try {
+      View overlay = m.dialog.getWindow().getDecorView();
+      Bitmap b =
+          Bitmap.createBitmap(overlay.getWidth(), overlay.getHeight(), Bitmap.Config.ARGB_8888);
+      overlay.draw(new Canvas(b));
+      try (FileOutputStream o = m.openFileOutput("preview.png", 0)) {
+        b.compress(Bitmap.CompressFormat.PNG, 100, o);
+      }
+      b.recycle();
+    } catch (Exception ignored) {
+    }
+    m.dialog.getButton(-1).performClick();
+  }
+
   static void ready(Main m, String s) {
     if (m.busy) {
       m.timer.postDelayed(
@@ -74,8 +103,45 @@ final class Flavor {
       }
       if (s.equals("统计") && step == 1) {
         snap(m, "stats");
+        if (new File(m.getFilesDir(), "batchTest").exists()) {
+          next(m, 10);
+          tap(m.root, "流水");
+          tap(m.root, "结算");
+          return;
+        }
         tap(m.root, "＋ 记账");
       }
+      if (s.equals("流水") && step == 10) {
+        tap(m.root, "结算");
+        return;
+      }
+      if (s.equals("结算") && step == 10) {
+        next(m, 11);
+        tap(m.root, "预览立即结算");
+        issue(m, 60);
+        return;
+      }
+      if (s.equals("结算") && step == 11) {
+        snap(m, "batch");
+        next(m, 12);
+        tap(m.root, "确认本人账目");
+        m.dialog.getButton(-1).performClick();
+        return;
+      }
+      if (s.equals("结算") && step == 12) {
+        event(
+            m,
+            "confirmed "
+                + m.book
+                    .optJSONArray("bills")
+                    .optJSONObject(0)
+                    .optJSONArray("confirmations")
+                    .length());
+        next(m, 13);
+        m.onBackPressed();
+        return;
+      }
+      if (s.equals("home") && step == 13) event(m, "back OK");
       if (s.equals("entry") && step == 1) {
         tap(m.root, "8");
         tap(m.root, "6");

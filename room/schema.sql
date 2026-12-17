@@ -14,3 +14,19 @@ create table if not exists access_audit(id bigserial primary key,actor text not 
 -- Optional metadata only. Existing postings and statement snapshots remain untouched.
 alter table posting add column if not exists kind text;
 alter table posting add column if not exists memo text;
+
+alter table "Group" add column if not exists archived_at timestamptz;
+alter table ticket add column if not exists admin_scope text;
+alter table statement_aa add column if not exists mode text not null default 'legacy';
+create table if not exists settlement_item(
+ id text primary key references posting, g text not null, period text not null,
+ foreign key(g,period) references statement_aa);
+create index if not exists assigned_batch on settlement_item(g,period);
+create table if not exists settlement_ack(
+ g text, period text, pid text references member, confirmed timestamptz default now(),
+ primary key(g,period,pid), foreign key(g,period) references statement_aa);
+-- Original monthly snapshots already control their transfers, including partial ones.
+insert into settlement_item(id,g,period)
+select p.id,s.g,s.period from statement_aa s join "Expense" e on e."groupId"=s.g
+ join posting p on p.id=e.id and p.period=s.period
+ where s.mode='legacy' on conflict(id) do nothing;

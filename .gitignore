@@ -58,3 +58,4 @@ twa/out/
 twa/sender/out/
 native/artifacts/
 native/tests/sender/out/
+/.env.slug-*

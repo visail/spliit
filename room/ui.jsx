@@ -36,7 +36,8 @@ function App() {
   async function refresh(id) {
     const current = ++generation.current
     const h = await api('home')
-    const selected = id || h.groups[0]?.g
+    const selected = id ? h.groups.find((x) => x.g === id)?.g : h.groups[0]?.g
+    if (id && !selected) discard()
     const data = selected ? await api('book', { g: selected }) : null
     if (current !== generation.current) return
     H(h)
@@ -60,6 +61,33 @@ function App() {
       removeEventListener('pageshow', restore)
     }
   }, [])
+  useEffect(() => {
+    if (!g) return
+    let disposed = false
+    async function recheck() {
+      if (disposed || lock.current || document.hidden) return
+      const gen = generation.current
+      try {
+        const next = await api('book', { g })
+        if (!disposed && !lock.current && gen === generation.current) S(next)
+      } catch {
+        if (!disposed && gen === generation.current) {
+          S(null)
+          G('')
+          H(null)
+          discard()
+          refresh().catch(() => location.reload())
+        }
+      }
+    }
+    const timer = setInterval(recheck, 30000)
+    document.addEventListener('visibilitychange', recheck)
+    return () => {
+      disposed = true
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', recheck)
+    }
+  }, [g])
   function discard() {
     pending(null)
     clearShare()
@@ -77,6 +105,35 @@ function App() {
     M('')
     try {
       const r = await api(op, { g, ...data })
+      if (op === 'preview') {
+        if (!r.count) {
+          M('暂无待结算流水')
+          return
+        }
+        const lines = [
+          r.first + ' 至 ' + r.last + ' · ' + r.count + ' 笔',
+          ...Object.entries(r.balances).map(
+            ([id, v]) =>
+              name(id) +
+              ' 实付 ' +
+              money(v.paid) +
+              ' 应摊 ' +
+              money(v.paidFor) +
+              ' 净额 ' +
+              money(v.total),
+          ),
+          ...r.plan.map(
+            (v) => name(v.from) + ' → ' + name(v.to) + ' ' + money(v.amount),
+          ),
+          '仅记录结算，不自动转款。确认发起？',
+        ]
+        if (!confirm(lines.join('\n'))) return
+        const issued = await api('issue', { g, token: r.token })
+        if (issued.stale) {
+          M('流水已变化，请重新预览并确认')
+          return
+        }
+      }
       if (r.alreadyPosted) {
         M(t('alreadyPosted'))
         return
@@ -186,80 +243,113 @@ function App() {
                 key={g}
                 {...{ book, g, run, t, share, discard }}
               />
-              <h2>{t('bills')}</h2>
+              <h2>对账与结算</h2>
+              <p>月报只出账，可合并多个月份。结算中或已结清的流水不再计入。</p>
+              <B onClick={() => run('preview')}>预览立即结算</B>
               {!book.bills.length && <p>{t('pending')}</p>}
-              {book.bills.map(({ period, snapshot }) => {
-                const ps = book.payments.filter((x) => x.period === period)
-                return (
-                  <Card key={period}>
-                    <details open={ps.some((p) => !p.received)}>
-                      <summary>
-                        {period} ·{' '}
-                        {ps.every((p) => p.received) ? t('done') : t('due')}
-                      </summary>
-                      <table>
-                        <thead>
-                          <tr>
-                            {['person', 'paid', 'share', 'net'].map((k) => (
-                              <th key={k}>{t(k)}</th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {Object.entries(snapshot.balances).map(([id, x]) => (
-                            <tr key={id}>
-                              <td>{name(id)}</td>
-                              <td>{money(x.paid)}</td>
-                              <td>{money(x.paidFor)}</td>
-                              <td>{money(x.total)}</td>
+              {book.bills.map(
+                ({ period, snapshot, mode, state, waiting = [] }) => {
+                  const ps = book.payments.filter((x) => x.period === period)
+                  return (
+                    <Card key={period}>
+                      <details open={state === '结算中'}>
+                        <summary>
+                          {mode === 'batch'
+                            ? '结算批次 ' + period.slice(1, 9)
+                            : period +
+                              (mode === 'report' ? ' 月报' : ' 旧制月结')}{' '}
+                          · {state} · {snapshot.rows.length} 笔
+                        </summary>
+                        {!!waiting.length && (
+                          <p>待本人确认 · {waiting.map(name).join('、')}</p>
+                        )}
+                        {waiting.includes(book.me.pid) && (
+                          <B
+                            onClick={() =>
+                              confirm(
+                                '仅确认本人账目，到账须单独登记。确认核对无误？',
+                              ) && run('ack', { period })
+                            }
+                          >
+                            确认本人账目
+                          </B>
+                        )}
+                        {mode === 'batch' && (
+                          <p>
+                            发起人 {name(snapshot.actor)} ·{' '}
+                            {snapshot.rows.map((x) => x.day).sort()[0]} 至{' '}
+                            {snapshot.rows
+                              .map((x) => x.day)
+                              .sort()
+                              .at(-1)}
+                          </p>
+                        )}
+                        <table>
+                          <thead>
+                            <tr>
+                              {['person', 'paid', 'share', 'net'].map((k) => (
+                                <th key={k}>{t(k)}</th>
+                              ))}
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                      {ps.map((p) => (
-                        <article key={p.id}>
-                          <strong>
-                            {name(p.debtor)} → {name(p.creditor)}　
-                            {money(p.cents)}
-                          </strong>
-                          {p.sent && (
-                            <p>
-                              {t('sent')} · {time(p.sent)}
-                            </p>
-                          )}
-                          {p.received && (
-                            <p>
-                              {t('received')} · {time(p.received)}
-                            </p>
-                          )}
-                          {!p.sent && p.debtor === book.me.pid && (
-                            <B
-                              onClick={() =>
-                                confirm(t('record')) &&
-                                run('sent', { id: p.id })
-                              }
-                            >
-                              {t('send')}
-                            </B>
-                          )}
-                          {p.sent &&
-                            !p.received &&
-                            p.creditor === book.me.pid && (
+                          </thead>
+                          <tbody>
+                            {Object.entries(snapshot.balances).map(
+                              ([id, x]) => (
+                                <tr key={id}>
+                                  <td>{name(id)}</td>
+                                  <td>{money(x.paid)}</td>
+                                  <td>{money(x.paidFor)}</td>
+                                  <td>{money(x.total)}</td>
+                                </tr>
+                              ),
+                            )}
+                          </tbody>
+                        </table>
+                        {ps.map((p) => (
+                          <article key={p.id}>
+                            <strong>
+                              {name(p.debtor)} → {name(p.creditor)}　
+                              {money(p.cents)}
+                            </strong>
+                            {p.sent && (
+                              <p>
+                                {t('sent')} · {time(p.sent)}
+                              </p>
+                            )}
+                            {p.received && (
+                              <p>
+                                {t('received')} · {time(p.received)}
+                              </p>
+                            )}
+                            {!p.sent && p.debtor === book.me.pid && (
                               <B
                                 onClick={() =>
                                   confirm(t('record')) &&
-                                  run('received', { id: p.id })
+                                  run('sent', { id: p.id })
                                 }
                               >
-                                {t('receive')}
+                                {t('send')}
                               </B>
                             )}
-                        </article>
-                      ))}
-                    </details>
-                  </Card>
-                )
-              })}
+                            {p.sent &&
+                              !p.received &&
+                              p.creditor === book.me.pid && (
+                                <B
+                                  onClick={() =>
+                                    confirm(t('record')) &&
+                                    run('received', { id: p.id })
+                                  }
+                                >
+                                  {t('receive')}
+                                </B>
+                              )}
+                          </article>
+                        ))}
+                      </details>
+                    </Card>
+                  )
+                },
+              )}
               <h2>{t('history')}</h2>
               {book.rows.map((x) => (
                 <Card key={x.id}>
@@ -269,7 +359,7 @@ function App() {
                   </strong>
                   <p>
                     {x.day} · {name(x.payer)} {t('paid')} · {x.period}{' '}
-                    {t('period')}
+                    {t('period')} · {x.state}
                   </p>
                   <p>
                     {Object.entries(x.weights)

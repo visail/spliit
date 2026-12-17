@@ -31,6 +31,9 @@ export function metadata(kind, memo) {
 export async function overview(q, user) {
   const groups = await q(
     `select m.g,m.pid,g.name,
+ ((select count(*) from statement_aa s where s.g=m.g)
+ +(select count(*) from settlement_ack a where a.g=m.g)
+ +(select count(t.sent)+count(t.received) from transfer t where t.g=m.g)) as progress,
  (select md5(string_agg(z.pid,',' order by z.pid)) from member z where z.g=m.g and z.active) as roster,
  (select count(*)::int from member z where z.g=m.g and z.active) as members,
  to_char(max(e."createdAt")+interval '8 hours','YYYY-MM-DD HH24:MI:SS.US') as activity,
@@ -39,7 +42,7 @@ export async function overview(q, user) {
  from member m join "Group" g on m.g=g.id
  left join "Expense" e on e."groupId"=g.id and not e."isReimbursement"
  and exists(select 1 from posting where id=e.id)
- where m.active and m.login=$1 group by m.pid,g.id order by g.name,g.id`,
+ where g.archived_at is null and m.active and m.login=$1 group by m.pid,g.id order by g.name,g.id`,
     user,
   )
   return { user, groups, categories }
