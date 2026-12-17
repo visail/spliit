@@ -33,7 +33,7 @@ export async function tx(fn) {
 }
 export async function entries(q, g, m = null) {
   return q(
-    `select e.id,e.title,e.amount,e."paidById" payer,e."splitMode",to_char(e."expenseDate",'YYYY-MM-DD') as "day",p.period,p.actor,p.reversal,e."createdAt",
+    `select e.id,e.title,e.amount,e."paidById" payer,e."splitMode",to_char(e."expenseDate",'YYYY-MM-DD') as "day",p.period,p.actor,p.reversal,p.kind,p.memo,e."createdAt",
 jsonb_object_agg(f."participantId",f.shares) weights
 from "Expense" e join posting p on e.id=p.id join "ExpensePaidFor" f on f."expenseId"=e.id
 where e."groupId"=$1 and not e."isReimbursement" and ($2::text is null or p.period=$2)
@@ -149,12 +149,14 @@ export async function post(q, g, me, b, people) {
   )
   if (!inserted.length) return { duplicate: true }
   await q(
-    'insert into posting values($1,$2,$3,$4,$5)',
+    'insert into posting(id,actor,period,reversal,digest,kind,memo) values($1,$2,$3,$4,$5,$6,$7)',
     id,
     me.pid,
     period,
     b.reversal || null,
     b.digest || null,
+    original ? original.kind : (b.kind ?? null),
+    b.memo ?? null,
   )
   for (const [pid, v] of Object.entries(weights))
     await q(

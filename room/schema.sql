@@ -11,3 +11,6 @@ alter table account add column if not exists disabled boolean not null default f
 alter table account add column if not exists valid_until timestamptz;
 alter table ticket add column if not exists management boolean not null default false;
 create table if not exists access_audit(id bigserial primary key,actor text not null, action text not null, subject text, g text, changed timestamptz not null default now());
+-- Optional metadata only. Existing postings and statement snapshots remain untouched.
+alter table posting add column if not exists kind text;
+alter table posting add column if not exists memo text;

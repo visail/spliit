@@ -1,6 +1,6 @@
 # Spliit 合租账本
 
-用户入口为 https://ledger.example.com/ ，管理后台为 https://ledger.example.com/admin 。此版本使用 Cloudflare 命名 Tunnel 和域名绑定的 Android TWA。请先部署本分支再安装配套 APK。线上部署与域名关联尚未完成验收。
+本版新增[独立原生 Android 客户端与升级手册](native/README.md)，固定 https://ledger.visail.top ，管理员继续在浏览器访问 /admin。请先升级配套服务端。下文 TWA 和示例域名仅适用于保留的网页入口。
 
 基于 [spliit-app/spliit](https://github.com/spliit-app/spliit/tree/f293974bb3f0da063c1ced76a4abeb48eddee1e3) 的 roommate 分支，保留 Sebastien Castiel 和贡献者的 MIT 许可证与署名。原说明见 README.upstream.md，部署本分支请使用本页。
 

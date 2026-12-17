@@ -56,3 +56,5 @@ twa/out/
 *.jks
 *.p12
 twa/sender/out/
+native/artifacts/
+native/tests/sender/out/

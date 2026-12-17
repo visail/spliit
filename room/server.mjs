@@ -10,6 +10,7 @@ import http from 'node:http'
 import { promisify } from 'node:util'
 import { z } from 'zod'
 import { check, entries, local, pool, post, settle, tx } from './books.mjs'
+import { metadata, overview, personalRows } from './mobile.mjs'
 import { date, enabled, scan, title } from './vision.mjs'
 
 const env = process.env,
@@ -229,7 +230,8 @@ async function api(q, b, req, res) {
   const user = a.login
   if (admin) return administrate(q, b, user)
   if (a.temporary) {
-    if (b.op === 'home') return { user, change: true, groups: [] }
+    if (['home', 'mobileHome'].includes(b.op))
+      return { user, change: true, groups: [] }
     check(b.op === 'change')
     const [old] = await q(
       'select pwd from account where login=$1 and temporary and exists(select 1 from ticket where token=$2) for update',
@@ -247,6 +249,7 @@ async function api(q, b, req, res) {
     await sign(user)
     return {}
   }
+  if (b.op === 'mobileHome') return overview(q, user)
   if (b.op === 'shareSession') return { scope: hash('share-only:' + sid) }
   if (b.op === 'home')
     return {
@@ -270,12 +273,16 @@ async function api(q, b, req, res) {
   const me = people.find((p) => p.active && p.login === user)
   check(me)
   switch (b.op) {
+    case 'mobileBook':
     case 'book':
       return {
         me,
         people,
         vision: enabled(),
-        rows: await entries(q, g),
+        rows:
+          b.op === 'mobileBook'
+            ? personalRows(await entries(q, g), me.pid)
+            : await entries(q, g),
         bills: await q(
           'select * from statement_aa where g=$1 order by period desc',
           g,
@@ -284,6 +291,7 @@ async function api(q, b, req, res) {
       }
     case 'post': {
       z.uuid().parse(b.key)
+      ;[b.kind, b.memo] = metadata(b.kind, b.memo)
       title.parse(b.title)
       date.parse(b.day)
       z.string()
