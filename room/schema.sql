@@ -30,3 +30,33 @@ insert into settlement_item(id,g,period)
 select p.id,s.g,s.period from statement_aa s join "Expense" e on e."groupId"=s.g
  join posting p on p.id=e.id and p.period=s.period
  where s.mode='legacy' on conflict(id) do nothing;
+
+-- Monthly reminders are separate from Expense, posting and settlement tables.
+create table if not exists monthly_template (
+ id uuid primary key, g text not null references "Group", creator text not null references member,
+ config jsonb not null, enabled boolean not null, revision integer not null default 1,
+ next_month date not null, unique(g,id)
+);
+create table if not exists monthly_draft (
+ id uuid primary key default gen_random_uuid(), g text not null, template uuid not null,
+ cycle date not null, due date not null, config jsonb not null,
+ expense text unique references posting, confirmed_by text references member, confirmed_at timestamptz,
+ foreign key(g,template) references monthly_template(g,id), unique(template,cycle)
+);
+create index if not exists pending_monthly on monthly_draft(g,due) where expense is null;
+
+-- Private split presets never participate in postings or settlement snapshots.
+create table if not exists split_preset (
+ g text not null references "Group", author text not null references member,
+ id uuid not null, name text not null, weights jsonb not null,
+ revision integer not null default 1,
+ primary key(g,author,id), unique(g,author,name)
+);
+
+create table if not exists settlement_notice (
+ id uuid primary key default gen_random_uuid(),
+ g text not null, period text not null, pid text not null references member,
+ created timestamptz not null default now(), read_at timestamptz,
+ unique(g,period,pid), foreign key(g,period) references statement_aa
+);
+create index if not exists notice_recipient on settlement_notice(pid,created desc);

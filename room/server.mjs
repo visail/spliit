@@ -22,7 +22,10 @@ import {
   tx,
 } from './books.mjs'
 import { metadata, overview, personalRows } from './mobile.mjs'
+import { monthly, resumeMonthly, sweepMonthly } from './monthly.mjs'
 import { appOrigin } from './origin.mjs'
+import { presets } from './presets.mjs'
+import { reconcile } from './reconcile.mjs'
 import { prefix } from './slug.mjs'
 import { date, enabled, scan, title } from './vision.mjs'
 
@@ -90,6 +93,7 @@ async function administrate(q, b, user) {
         group.name === b.name &&
         !!group.archived_at === (b.op === 'restore'),
     )
+    if (b.op === 'restore') await resumeMonthly(q, g)
     if (b.op === 'archive' && (await blocks(q, g))) return { blocked: true }
     await q(
       'update "Group" set archived_at=case when $2 then now() else null end where id=$1',
@@ -269,6 +273,19 @@ async function api(q, b, req, res) {
     await sign(user)
     return {}
   }
+  if (b.op === 'notices') {
+    return {
+      notices: await q(
+        `select n.id,n.g,n.period,g.name,n.read_at,
+    to_char(n.created at time zone 'Asia/Shanghai','YYYY-MM-DD HH24:MI') as issued
+    from settlement_notice n join member m on m.g=n.g and m.pid=n.pid
+    join "Group" g on g.id=n.g
+    where m.login=$1 and m.active and g.archived_at is null
+    order by n.created desc,n.id desc`,
+        user,
+      ),
+    }
+  }
   if (b.op === 'mobileHome') return overview(q, user)
   if (b.op === 'shareSession') return { scope: hash('share-only:' + sid) }
   if (b.op === 'home')
@@ -293,12 +310,37 @@ async function api(q, b, req, res) {
   const me = people.find((p) => p.active && p.login === user)
   check(me)
   switch (b.op) {
+    case 'presets':
+    case 'savePreset':
+    case 'applyPreset':
+    case 'deletePreset':
+      return presets(q, g, me, b)
+    case 'searchRows':
+    case 'exportRows':
+      return reconcile(q, g, me, people, b)
+    case 'monthly':
+    case 'saveMonthly':
+    case 'toggleMonthly':
+    case 'confirmMonthly':
+      return monthly(q, g, me, people, b)
     case 'preview':
     case 'issue':
     case 'ack':
       return batch(q, g, me, b)
+    case 'readNotice':
     case 'mobileBook':
     case 'book': {
+      let focus
+      if (b.op === 'readNotice') {
+        const [n] = await q(
+          'update settlement_notice set read_at=coalesce(read_at,now()) where id=$1 and pid=$2 and g=$3 returning period',
+          z.uuid().parse(b.id),
+          me.pid,
+          g,
+        )
+        check(n)
+        focus = n.period
+      }
       const l = await ledger(q, g)
       const rows = (await entries(q, g)).map((x) => ({
         ...x,
@@ -308,7 +350,8 @@ async function api(q, b, req, res) {
         me,
         people,
         vision: enabled(),
-        rows: b.op === 'mobileBook' ? personalRows(rows, me.pid) : rows,
+        focus,
+        rows: b.op === 'book' ? rows : personalRows(rows, me.pid),
         bills: l.bills,
         payments: l.payments,
       }
@@ -445,6 +488,7 @@ export async function start(port = 3000) {
     )
   })
   await settle()
+  await sweepMonthly()
   let ready = true,
     running = false
   const timer = setInterval(async () => {
@@ -452,6 +496,7 @@ export async function start(port = 3000) {
     running = true
     try {
       await settle()
+      await sweepMonthly()
       await pool.query(
         'delete from ticket where expires<now();delete from invitation where expires<now()',
       )

@@ -18,8 +18,14 @@ openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' -keyout "$d/leaf.
 printf 'subjectAltName=IP:127.0.0.1\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n' >"$d/ext"
 openssl x509 -req -in "$d/leaf.csr" -CA "$d/ca.pem" -CAkey "$d/ca.key" -CAcreateserial -out "$d/leaf.pem" -days 1 -extfile "$d/ext"
 export NODE_EXTRA_CA_CERTS="$d/ca.pem"
-if [[ ${1:-} == emulator ]];then
+if [[ ${1:-} == compat ]];then
+ source native/tests/compat.sh
+elif [[ ${1:-} == emulator ]];then
  source native/tests/emulator.sh
+elif [[ ${1:-} == notices ]];then
+ node --import tsx native/tests/fixture.mjs --notices
+elif [[ ${1:-} == presets ]];then
+ node --import tsx native/tests/fixture.mjs --presets
 elif [[ ${1:-} == web ]];then
  bash native/tests/https.sh
 else

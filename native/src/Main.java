@@ -237,10 +237,15 @@ public class Main extends Activity {
   }
 
   void wipe() {
+    words = price = null;
     title = memo = username = password = null;
     sign = null;
     clearImage();
     book = group = home = null;
+    Csv.clear(this);
+    by = null;
+    exact = "";
+    limit = 40;
     query = "";
     if (dialog != null) dialog.dismiss();
     dialog = null;
@@ -256,6 +261,7 @@ public class Main extends Activity {
   TextView sign;
 
   void login(boolean change) {
+    Alerts.off(this, api);
     wipe();
     start("login");
     txt(page, "合租账本", 29, ink, -1);
@@ -287,6 +293,7 @@ public class Main extends Activity {
   }
 
   void logout() {
+    Alerts.off(this, api);
     api.prefs.edit().putBoolean("logoutPending", true).commit();
     wipe();
     start("exit");
@@ -298,6 +305,10 @@ public class Main extends Activity {
   }
 
   void refresh() {
+    refresh(false);
+  }
+
+  void refresh(boolean notices) {
     wipe();
     start("loading");
     hint(page, "正在同步账本…");
@@ -310,7 +321,10 @@ public class Main extends Activity {
           }
           home = x;
           recent = prefix(x);
-          list();
+          if (Alerts.enabled(api)) Alerts.schedule(this);
+          Alerts.update(this, api, x);
+          if (notices) inbox();
+          else list();
         },
         () -> {
           start("offline");
@@ -360,12 +374,40 @@ public class Main extends Activity {
     return a.isEmpty() ? null : a.get(0);
   }
 
+  public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
+    super.onRequestPermissionsResult(request, names, grants);
+    if (request == 715 && home != null && screen.equals("mine")) {
+      if (grants.length > 0 && grants[0] == 0) Alerts.enable(this, api);
+      else toast("未授权系统通知，仍可在账本内查看");
+      mine();
+      verify();
+    }
+  }
+
   void mine() {
     start("mine");
     txt(page, "我的", 27, ink, -1);
     LinearLayout p = panel();
     txt(p, home.optString("user"), 21, ink, -1);
     hint(p, "已分配 " + groups().size() + " 本  ·  登录最长 30 天");
+    hint(p, "结算提醒仅显示通用提示。后台约每 30 分钟检查，系统省电可能延迟。");
+    btn(
+        p,
+        Alerts.enabled(api) ? "关闭系统结算提醒" : "开启系统结算提醒",
+        false,
+        () -> {
+          if (Alerts.enabled(api)) Alerts.off(this, api);
+          else if (Build.VERSION.SDK_INT >= 33
+              && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != 0) {
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 715);
+            return;
+          } else {
+            Alerts.enable(this, api);
+            if (!Alerts.enabled(api)) toast("请先在系统设置允许通知");
+          }
+          mine();
+          verify();
+        });
     btn(p, "截图记账指南", false, () -> open(preferred(), "guide"));
     btn(page, "退出并撤销登录", true, this::logout);
     nav();
@@ -383,6 +425,9 @@ public class Main extends Activity {
     ai.setMinimumHeight(dp(37));
     ai.setGravity(17);
     click(ai, () -> open(preferred(), "guide"));
+    int unread = 0;
+    for (JSONObject z : groups()) unread += z.optInt("unread");
+    btn(page, unread == 0 ? "结算通知" : "结算通知 · " + unread + " 未读", unread > 0, this::inbox);
     EditText q = edit(page, "⌕   搜索账本名称", "");
     LinearLayout options = row(page);
     for (String s : new String[] {"最近打开", "流水时间"})
@@ -418,6 +463,8 @@ public class Main extends Activity {
       stats.setGravity(17);
       click(stats, () -> open(z, "统计"));
       click(p, () -> open(z, "流水"));
+      int due = z.optInt("pending");
+      btn(p, due > 0 ? "固定账单 · " + due + " 笔待确认" : "固定账单", due > 0, () -> open(z, "monthly"));
     }
     TextView empty = txt(page, gs.isEmpty() ? "暂无账本，请联系管理员分配" : "没有匹配的账本", 15, muted, -1);
     empty.setVisibility(gs.isEmpty() ? 0 : 8);
@@ -455,6 +502,10 @@ public class Main extends Activity {
   }
 
   void open(JSONObject g, String target) {
+    open(g, target, null);
+  }
+
+  void open(JSONObject g, String target, String manual) {
     if (g == null) {
       clearImage();
       toast("暂无可用账本");
@@ -464,10 +515,16 @@ public class Main extends Activity {
         && !gid().equals(g.optString("g"))
         && draft != null
         && !target.equals("guide")) clearImage();
+    reports = false;
+    focus = null;
     group = g;
     draft = null;
     from = today().withDayOfMonth(1);
     to = today();
+    Csv.clear(this);
+    by = null;
+    exact = "";
+    limit = 40;
     query = "";
     filter = "全部";
     call(
@@ -476,11 +533,19 @@ public class Main extends Activity {
         x -> {
           book = x;
           api.prefs.edit().putLong(recent + gid(), System.currentTimeMillis()).apply();
+          if (target.equals("monthly")) {
+            monthly();
+            return;
+          }
           if (target.equals("entry")) {
             entry();
             return;
           }
           if (target.equals("guide")) {
+            if (manual != null) {
+              draft = new Draft();
+              draft.setCategory(manual, true);
+            }
             guide();
             return;
           }
@@ -555,6 +620,7 @@ public class Main extends Activity {
           () -> {
             if (s.equals(tab)) return;
             if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+              focus = null;
               tab = s;
               detail();
               return;
@@ -571,6 +637,7 @@ public class Main extends Activity {
                         previous.setAlpha(1);
                         return;
                       }
+                      focus = null;
                       tab = s;
                       detail();
                     })
@@ -584,6 +651,7 @@ public class Main extends Activity {
           "本月",
           false,
           () -> {
+            limit = 40;
             to = today();
             from = to.withDayOfMonth(1);
             detail();
@@ -593,6 +661,7 @@ public class Main extends Activity {
           "上月",
           false,
           () -> {
+            limit = 40;
             to = today().withDayOfMonth(1).minusDays(1);
             from = to.withDayOfMonth(1);
             detail();
@@ -608,10 +677,15 @@ public class Main extends Activity {
                       date(
                           to,
                           b -> {
+                            if (a.isBefore(LocalDate.of(2000, 1, 1)) || b.isAfter(today())) {
+                              toast("请选择 2000 年起至今天的日期");
+                              return;
+                            }
                             if (b.isBefore(a)) {
                               toast("结束日不能早于开始日");
                               return;
                             }
+                            limit = 40;
                             from = a;
                             to = b;
                             detail();
@@ -632,39 +706,163 @@ public class Main extends Activity {
     return home.optJSONObject("categories");
   }
 
+  String exact = "", by = null;
+  EditText words, price;
+
+  boolean readSearch() {
+    String raw = price.getText().toString().trim();
+    if (!raw.isEmpty() && !raw.matches("-?[0-9]{1,8}([.][0-9]{1,2})?")) {
+      toast("金额请输入元，最多两位小数");
+      return false;
+    }
+    String text = words.getText().toString().trim();
+    if (text.length() > 160) {
+      toast("搜索内容过长");
+      return false;
+    }
+    exact = raw;
+    query = text;
+    limit = 40;
+    return true;
+  }
+
+  JSONObject criteria() {
+    Long cents =
+        exact.isEmpty() ? null : new java.math.BigDecimal(exact).movePointRight(2).longValueExact();
+    return obj(
+        "g",
+        gid(),
+        "from",
+        from.toString(),
+        "to",
+        to.toString(),
+        "text",
+        query,
+        "amount",
+        cents,
+        "category",
+        filter,
+        "payer",
+        by);
+  }
+
   void flows() {
-    boolean stats = tab.equals("统计");
+    if (tab.equals("流水") && !group.has("pending")) {
+      hint(page, "当前服务端仅支持按日期查看，升级后可搜索并导出。");
+      renderRows(book.optJSONArray("rows"), false);
+      return;
+    }
+    if (tab.equals("统计")) {
+      renderRows(book.optJSONArray("rows"), true);
+      return;
+    }
+    LinearLayout h = row(page);
+    words = edit(h, "说明、备注或付款人", query);
+    ((LinearLayout.LayoutParams) words.getLayoutParams()).weight = 2;
+    btn(
+        h,
+        "搜索",
+        true,
+        () -> {
+          if (readSearch()) detail();
+        });
+    LinearLayout f = row(page);
+    price = edit(f, "精确金额（元）", exact);
+    price.setInputType(
+        InputType.TYPE_CLASS_NUMBER
+            | InputType.TYPE_NUMBER_FLAG_DECIMAL
+            | InputType.TYPE_NUMBER_FLAG_SIGNED);
+    btn(
+        f,
+        filter,
+        false,
+        () -> {
+          if (!readSearch()) return;
+          ArrayList<String> k = keys(cats());
+          k.add("未分类");
+          k.add(0, "全部");
+          pick(
+              "分类",
+              k,
+              i -> {
+                filter = k.get(i);
+                detail();
+              });
+        });
+    ((LinearLayout.LayoutParams) price.getLayoutParams()).weight = 2;
+    btn(
+        f,
+        "清空",
+        false,
+        () -> {
+          by = null;
+          query = exact = "";
+          filter = "全部";
+          limit = 40;
+          detail();
+        });
+    btn(
+        page,
+        by == null ? "全部付款人" : "付款人 · " + name(by),
+        false,
+        () -> {
+          if (!readSearch()) return;
+          ArrayList<String> ids = new ArrayList<>(), labels = new ArrayList<>();
+          ids.add(null);
+          labels.add("全部付款人");
+          for (JSONObject p : items(book.optJSONArray("people"))) {
+            ids.add(p.optString("pid"));
+            labels.add(p.optString("login") + (p.optBoolean("active") ? "" : "（已退出）"));
+          }
+          pick(
+              "按付款人筛选",
+              labels,
+              i -> {
+                by = ids.get(i);
+                detail();
+              });
+        });
+    call("searchRows", criteria(), r -> renderRows(r.optJSONArray("rows"), false));
+  }
+
+  void exportCsv() {
+    if (!query.equals(words.getText().toString().trim())
+        || !exact.equals(price.getText().toString().trim())) {
+      toast("请先搜索，再分享筛选结果");
+      return;
+    }
+    confirm(
+        "分享对账 CSV？",
+        from + " 至 " + to + " · 当前筛选的全部匹配流水，含成员名与备注。接收方可保存副本，请核对分享对象。",
+        () ->
+            call(
+                "exportRows",
+                criteria(),
+                r -> {
+                  if (!active || r.optInt("count") == 0) {
+                    toast("无可分享流水");
+                    return;
+                  }
+                  Intent i = Csv.share(this, r.optString("csv"));
+                  if (Flavor.inspect(this, i)) return;
+                  try {
+                    startActivity(Intent.createChooser(i, "分享对账 CSV"));
+                  } catch (ActivityNotFoundException e) {
+                    Csv.clear(this);
+                    toast("未找到分享应用");
+                  }
+                }));
+  }
+
+  void renderRows(JSONArray input, boolean stats) {
     Stats s = new Stats(from, to);
-    if (!stats) {
-      LinearLayout h = row(page);
-      EditText q = edit(h, "搜索说明或备注", query);
-      btn(
-          h,
-          "搜索",
-          false,
-          () -> {
-            query = q.getText().toString();
-            detail();
-          });
-      btn(
-          h,
-          filter,
-          false,
-          () -> {
-            ArrayList<String> k = keys(cats());
-            k.add("未分类");
-            k.add(0, "全部");
-            pick(
-                "分类",
-                k,
-                i -> {
-                  filter = k.get(i);
-                  detail();
-                });
-          });
+    if (!stats && group.has("pending") && input.length() > 0) {
+      LinearLayout summary = row(page);
+      txt(summary, "共 " + input.length() + " 笔", 14, muted, 0);
+      btn(summary, "分享对账 CSV", false, this::exportCsv);
     }
     int n = 0;
-    ArrayList<JSONObject> rows = items(book.optJSONArray("rows"));
+    ArrayList<JSONObject> rows = items(input);
     rows.sort((x, y) -> y.optString("day").compareTo(x.optString("day")));
     for (JSONObject e : rows) {
       String day = e.optString("day"),
@@ -676,9 +874,6 @@ public class Main extends Activity {
       if (kind.isEmpty()) kind = "未分类";
       String parent = kind.split("/")[0];
       if (day.compareTo(from.toString()) < 0 || day.compareTo(to.toString()) > 0) continue;
-      if (!stats
-          && (!(title + memo).contains(query) || !filter.equals("全部") && !filter.equals(parent)))
-        continue;
       s.add(day, parent, amount, me().equals(payer), e.optLong("myShare"));
       n++;
       if (!stats && n <= limit) {
@@ -691,7 +886,7 @@ public class Main extends Activity {
             p,
             "本人应摊 ¥"
                 + money(e.optLong("myShare"))
-                + "   结算期 "
+                + "   入账月 "
                 + e.optString("period")
                 + " · "
                 + e.optString("state"));
@@ -841,89 +1036,177 @@ public class Main extends Activity {
         });
   }
 
+  boolean reports;
+  String focus;
+
+  void inbox() {
+    call(
+        "notices",
+        obj(),
+        x -> {
+          start("inbox");
+          txt(page, "结算通知", 26, ink, -1);
+          hint(page, "打开查看并标为已读 · 已读不会确认账目");
+          JSONArray all = x.optJSONArray("notices");
+          if (all.length() == 0) hint(panel(), "暂无结算通知");
+          for (JSONObject n : items(all)) {
+            LinearLayout p = panel();
+            boolean unread = n.isNull("read_at");
+            txt(p, n.optString("name"), 19, ink, -1);
+            hint(p, n.optString("issued") + " · 发起结算 · " + n.optString("period").substring(1, 9));
+            btn(p, unread ? "未读 · 查看结算" : "已读 · 查看结算", unread, () -> readNotice(n));
+          }
+          btn(page, "返回账本", false, this::refresh);
+          nav();
+        });
+  }
+
+  void readNotice(JSONObject n) {
+    for (JSONObject g : groups())
+      if (g.optString("g").equals(n.optString("g"))) {
+        call(
+            "readNotice",
+            obj("g", n.optString("g"), "id", n.optString("id")),
+            r -> {
+              group = g;
+              book = r;
+              draft = null;
+              reports = false;
+              focus = r.optString("focus");
+              tab = "结算";
+              from = today().withDayOfMonth(1);
+              to = today();
+              filter = "全部";
+              query = exact = "";
+              by = null;
+              limit = 40;
+              detail();
+            });
+        return;
+      }
+    refresh();
+  }
+
+  void reloadBill(String period) {
+    call(
+        "mobileBook",
+        obj("g", gid()),
+        x -> {
+          book = x;
+          focus = period;
+          detail();
+        });
+  }
+
+  String settlementTime(JSONObject record, String field) {
+    try {
+      return Instant.parse(record.optString(field))
+              .atZone(ZoneId.of("Asia/Shanghai"))
+              .format(
+                  java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.CHINA))
+          + " 北京时间";
+    } catch (DateTimeException e) {
+      return str(record, field);
+    }
+  }
+
   void bills() {
-    btn(page, "预览立即结算", true, this::preview);
-    hint(page, "月报只对账。可合并多个月份，已在结算中的流水自动排除。");
-    btn(page, "刷新结算状态", false, () -> open(group, "结算"));
-    if (book.optJSONArray("bills").length() == 0) hint(panel(), "暂无已出月结单");
-    for (JSONObject b : items(book.optJSONArray("bills"))) {
-      String period = b.optString("period");
-      LinearLayout p = panel();
-      String mode = b.optString("mode");
-      String label =
-          mode.equals("batch")
-              ? "结算批次 · " + period.substring(1, 9)
-              : period + (mode.equals("report") ? " 月报" : " 旧制月结");
-      txt(p, label, 19, ink, -1);
+    if (focus != null) {
+      btn(
+          page,
+          "‹ 全部结算",
+          false,
+          () -> {
+            focus = null;
+            reports = false;
+            detail();
+          });
+    } else {
+      LinearLayout switches = row(page);
+      btn(
+          switches,
+          "实际结算",
+          !reports,
+          () -> {
+            reports = false;
+            detail();
+          });
+      btn(
+          switches,
+          "月度对账",
+          reports,
+          () -> {
+            reports = true;
+            detail();
+          });
+      if (reports) hint(page, "每月自动出账，仅供核对。无需付款或确认。");
+      else {
+        LinearLayout actions = row(page);
+        btn(actions, "预览立即结算", true, this::preview);
+        btn(actions, "刷新结算状态", false, () -> reloadBill(null));
+        hint(page, "支持跨月合并 · 只纳入尚未发起结算的流水");
+      }
+    }
+    ArrayList<JSONObject> ordered = items(book.optJSONArray("bills"));
+    ordered.sort(Comparator.comparingInt(b -> "结算中".equals(b.optString("state")) ? 0 : 1));
+    int shown = 0;
+    for (JSONObject b : ordered) {
+      String period = b.optString("period"), mode = b.optString("mode");
+      boolean report = mode.equals("report"), batch = mode.equals("batch");
+      if (focus != null ? !period.equals(focus) : reports != report) continue;
+      shown++;
+      JSONObject frozen = b.optJSONObject("snapshot"), balances = frozen.optJSONObject("balances");
+      ArrayList<JSONObject> lines = items(frozen.optJSONArray("rows"));
+      boolean settled = "已结清".equals(b.optString("state"));
+      LinearLayout p = panel(), head = row(p);
+      txt(
+          head,
+          batch ? "结算 · " + period.substring(1, 9) : period + (report ? " 月报" : " 旧制月结"),
+          17,
+          ink,
+          0);
+      TextView badge =
+          txt(head, "  " + (report ? "只对账" : b.optString("state")) + "  ", 14, purple, -2);
+      badge.setBackground(bg(snow, 12));
+      List<String> dates = new ArrayList<>();
+      for (JSONObject tx : lines) dates.add(tx.optString("day"));
       hint(
           p,
-          b.optString("state")
-              + " · "
-              + b.optJSONObject("snapshot").optJSONArray("rows").length()
+          (dates.isEmpty() ? "" : Collections.min(dates) + " 至 " + Collections.max(dates) + "  ·  ")
+              + lines.size()
               + " 笔");
-      if (mode.equals("batch")) {
-        JSONObject frozen = b.optJSONObject("snapshot");
-        List<String> dates = new ArrayList<>();
-        for (JSONObject tx : items(frozen.optJSONArray("rows"))) dates.add(tx.optString("day"));
-        if (!dates.isEmpty())
-          hint(
-              p,
-              name(frozen.optString("actor"))
-                  + " 发起 · "
-                  + Collections.min(dates)
-                  + " 至 "
-                  + Collections.max(dates));
-      }
-      JSONObject balances = b.optJSONObject("snapshot").optJSONObject("balances");
-      for (String id : keys(balances)) {
-        JSONObject v = balances.optJSONObject(id);
+      if (batch) hint(p, name(frozen.optString("actor")) + " 发起");
+      if (report) hint(p, b.optString("state"));
+      JSONObject mineBalance = balances.optJSONObject(me());
+      if (mineBalance != null) {
+        long net = mineBalance.optLong("total");
+        String title =
+            report ? "本人月度净额" : settled ? "本人结清净额" : net > 0 ? "本批净应收" : net < 0 ? "本批净应付" : "本批净额";
+        txt(p, title + "  ¥ " + money(report || settled ? net : Math.abs(net)), 22, purple, -1);
         hint(
             p,
-            name(id)
-                + " 实付 "
-                + money(v.optLong("paid"))
-                + " 应摊 "
-                + money(v.optLong("paidFor"))
-                + " 净额 "
-                + money(v.optLong("total")));
-      }
-
-      for (JSONObject t : items(book.optJSONArray("payments"))) {
-        if (!period.equals(t.optString("period"))) continue;
-        String a = t.optString("debtor"),
-            z = t.optString("creditor"),
-            line = name(a) + " → " + name(z) + "   ¥" + money(t.optLong("cents"));
-        boolean sent = !t.isNull("sent"), received = !t.isNull("received");
-
-        txt(p, line, 16, ink, -1);
-        hint(p, received ? "到账 " + str(t, "received") : sent ? "已转 " + str(t, "sent") : "等待付款");
-        if (!received && me().equals(sent ? z : a)) {
-          String action = sent ? "确认到账" : "标记已转";
-          btn(
-              p,
-              action,
-              true,
-              () ->
-                  confirm(
-                      action,
-                      line + "\n仅记录状态，请自行核实实际转账。",
-                      () ->
-                          call(
-                              sent ? "received" : "sent",
-                              obj("g", gid(), "id", t.optString("id")),
-                              x -> open(group, "结算"))));
-        }
-      }
+            "本人实付 ¥"
+                + money(mineBalance.optLong("paid"))
+                + "   ·   应摊 ¥"
+                + money(mineBalance.optLong("paidFor")));
+      } else hint(p, "你未参与本批账目");
       JSONArray waiting = b.optJSONArray("waiting");
-      if (waiting != null && waiting.length() > 0) {
-        StringJoiner names = new StringJoiner("、");
-        boolean mine = false;
+      boolean mine = false;
+      StringJoiner names = new StringJoiner("、");
+      if (batch) {
         for (int i = 0; i < waiting.length(); i++) {
           String pid = waiting.optString(i);
           names.add(name(pid));
           mine |= pid.equals(me());
         }
-        hint(p, "待本人确认 · " + names);
+        int total = balances.length(), done = total - waiting.length();
+        txt(p, "成员确认进度    " + done + " / " + total, 14, ink, -1);
+        ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(Math.max(1, total));
+        bar.setProgress(done);
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(purple));
+        bar.setContentDescription("已确认 " + done + " 人，共 " + total + " 人");
+        add(p, bar, -1, 8, 3);
         if (mine)
           btn(
               p,
@@ -932,14 +1215,321 @@ public class Main extends Activity {
               () ->
                   confirm(
                       "核对无误？",
-                      "只确认本人的账目，转账与到账仍需单独登记。",
+                      "只确认本人账目，转账和到账仍需分别记录。",
                       () ->
-                          call("ack", obj("g", gid(), "period", period), r -> open(group, "结算"))));
+                          call("ack", obj("g", gid(), "period", period), r -> reloadBill(period))));
+        if (waiting.length() > 0) hint(p, "待确认 · " + names);
+      }
+      boolean action = false;
+      int transfers = 0;
+      for (JSONObject t : items(book.optJSONArray("payments"))) {
+        if (!period.equals(t.optString("period"))) continue;
+        transfers++;
+        String a = t.optString("debtor"),
+            z = t.optString("creditor"),
+            line = name(a) + " → " + name(z) + "    ¥ " + money(t.optLong("cents"));
+        boolean sent = !t.isNull("sent"), received = !t.isNull("received");
+        LinearLayout pay = box(p, false, -1, 9);
+        pay.setBackground(bg(snow, 12));
+        pay.setPadding(dp(12), dp(7), dp(12), dp(9));
+        txt(pay, line, 16, ink, -1)
+            .setContentDescription(
+                name(a) + " 向 " + name(z) + " 支付 " + money(t.optLong("cents")) + " 元");
+        hint(
+            pay,
+            received
+                ? "已到账 · " + settlementTime(t, "received")
+                : sent ? "已转，待收款人核实 · " + settlementTime(t, "sent") : "待付款人自行转账");
+        if (!received && me().equals(sent ? z : a)) {
+          action = true;
+          String label = sent ? "确认到账" : "标记已转";
+          btn(
+              pay,
+              label,
+              true,
+              () ->
+                  confirm(
+                      label,
+                      line + "\n请先核实实际转账。这里只记录状态。",
+                      () ->
+                          call(
+                              sent ? "received" : "sent",
+                              obj("g", gid(), "id", t.optString("id")),
+                              r -> reloadBill(period))));
+        }
+      }
+      if (!report) {
+        if (transfers == 0) hint(p, "无需转账");
+        if (settled) hint(p, "已结清 · 仅供查阅");
+        else if (!action && !mine) hint(p, "暂无本人操作，等待其他成员处理");
+      }
+      btn(
+          p,
+          "查看分摊与流水",
+          false,
+          () -> {
+            StringBuilder text = new StringBuilder();
+            for (String id : keys(balances)) {
+              JSONObject v = balances.optJSONObject(id);
+              text.append(
+                  name(id)
+                      + " · 实付 "
+                      + money(v.optLong("paid"))
+                      + "  应摊 "
+                      + money(v.optLong("paidFor"))
+                      + "  净额 "
+                      + money(v.optLong("total"))
+                      + "\n");
+            }
+            for (JSONObject tx : lines)
+              text.append(
+                  "\n"
+                      + tx.optString("day")
+                      + "  "
+                      + tx.optString("title")
+                      + "  "
+                      + name(tx.optString("payer"))
+                      + "  ¥"
+                      + money(tx.optLong("amount")));
+            dialog =
+                new AlertDialog.Builder(this)
+                    .setTitle("账目明细")
+                    .setMessage(text.toString())
+                    .setPositiveButton("关闭", null)
+                    .show();
+          });
+    }
+    if (shown == 0) hint(panel(), reports ? "暂无月报" : "暂无结算批次，可先预览待结流水");
+  }
+
+  void monthly() {
+    call(
+        "monthly",
+        obj("g", gid()),
+        data -> {
+          start("monthly");
+          heading("monthly");
+          txt(page, "固定账单", 25, ink, -1);
+          hint(page, "到期只生成草稿。核对后才会计入流水与结算。");
+          btn(page, "＋ 新建每月模板", true, () -> editMonthly(null, true));
+          JSONArray due = data.optJSONArray("drafts");
+          txt(page, "待确认  ·  " + due.length(), 18, ink, -1);
+          if (due.length() == 0) hint(panel(), "暂无到期草稿");
+          for (JSONObject item : items(due)) monthlyCard(item, false);
+          txt(page, "每月模板", 18, ink, -1);
+          for (JSONObject item : items(data.optJSONArray("templates"))) monthlyCard(item, true);
+          hint(page, "短月取最后一天。修改或暂停仅影响未来，已有草稿保留。");
+          btn(page, "返回流水", false, () -> open(group, "流水"));
+        });
+  }
+
+  String departed(JSONObject item) {
+    StringJoiner j = new StringJoiner("、");
+    JSONArray a = item.optJSONArray("removed");
+    for (int i = 0; i < a.length(); i++) j.add(name(a.optString(i)));
+    return j.toString();
+  }
+
+  void monthlyCard(JSONObject item, boolean template) {
+    JSONObject c = item.optJSONObject("config");
+    LinearLayout p = panel(), h = row(p);
+    txt(h, c.optString("title"), 18, ink, 0);
+    txt(h, c.isNull("amount") ? "金额待填" : "¥ " + money(c.optLong("amount")), 17, purple, -2);
+    boolean on = item.optBoolean("enabled");
+    hint(
+        p,
+        (template
+                ? ("每月 " + c.optInt("dueDay") + " 日 · " + (on ? "已启用" : "已暂停"))
+                : item.optString("due") + " 到期")
+            + " · "
+            + c.optString("kind"));
+    JSONObject w = c.optJSONObject("weights");
+    StringJoiner split = new StringJoiner(" / ");
+    for (String pid : keys(w)) split.add(name(pid) + " " + w.optInt(pid) + " 份");
+    hint(p, name(c.optString("payer")) + " 付款 · " + split);
+    String gone = departed(item);
+    if (!gone.isEmpty()) txt(p, "成员已退出：" + gone + "，请重新核对付款和分摊", 14, 0xffa43a23, -1);
+    LinearLayout actions = row(p);
+    btn(actions, template ? "编辑模板" : "核对草稿", !template, () -> editMonthly(item, template));
+    if (template)
+      btn(
+          actions,
+          on ? "暂停" : "启用",
+          false,
+          () -> {
+            if (!on && !gone.isEmpty()) {
+              toast("请先编辑模板，修正已退出成员");
+              return;
+            }
+            confirm(
+                on ? "暂停模板？" : "重新启用？",
+                "已有草稿保留，停用期间不追补。",
+                () ->
+                    call(
+                        "toggleMonthly",
+                        obj(
+                            "g",
+                            gid(),
+                            "enabled",
+                            !on,
+                            "id",
+                            item.optString("id"),
+                            "revision",
+                            item.optInt("revision")),
+                        r -> monthly()));
+          });
+  }
+
+  void editMonthly(JSONObject item, boolean template) {
+    Draft d = new Draft();
+    d.template = template;
+    if (item != null) {
+      JSONObject c = item.optJSONObject("config"), w = c.optJSONObject("weights");
+      d.source = item.optString("id");
+      d.version = item.optInt("revision");
+      d.title = c.optString("title");
+      d.dueDay = c.optInt("dueDay");
+      d.payer = c.optString("payer");
+      d.reviewed = item.optJSONArray("removed");
+      d.weights.replaceAll((k, v) -> w.optInt(k, 0));
+      String[] cat = c.optString("kind").split("/");
+      d.parent = cat[0];
+      d.child = cat[1];
+      if (!c.isNull("amount")) d.amount = money(c.optLong("amount")).replace(",", "");
+      if (!template) d.day = LocalDate.parse(item.optString("due"));
+      if (d.reviewed.length() > 0) {
+        d.needsSplit = true;
+        confirm(
+            "原成员已退出",
+            departed(item) + " 已退出。继续后须重新设置分摊份数，已退出的付款人也须重新选择。",
+            () -> {
+              draft = d;
+              entry();
+            });
+        return;
+      }
+    } else {
+      d.source = d.key;
+      d.parent = "房租";
+      d.child = "月租";
+      d.dueDay = today().getDayOfMonth();
+    }
+    draft = d;
+    entry();
+  }
+
+  void saveMonthly() {
+    sync();
+    if (draft.title.trim().isEmpty()) {
+      toast("请填写账单名称");
+      return;
+    }
+    if (!draft.weights.containsKey(draft.payer) || draft.needsSplit) {
+      toast("请重新选择有效付款人并核对分摊份数");
+      return;
+    }
+    Long amount = null;
+    if (!draft.amount.isEmpty() || !draft.template) {
+      try {
+        amount = cents(draft.amount);
+      } catch (Exception e) {
+        toast("请输入正金额，精确到分");
+        return;
       }
     }
+    Map<String, Integer> w = new LinkedHashMap<>(draft.weights);
+    w.values().removeAll(Collections.singleton(0));
+    if (w.isEmpty()) {
+      toast("请至少选择一名参与人");
+      return;
+    }
+    boolean template = draft.template;
+    JSONObject b =
+        obj(
+            "g",
+            gid(),
+            "id",
+            draft.source,
+            "revision",
+            draft.version,
+            "title",
+            draft.title.trim(),
+            "amount",
+            amount,
+            "kind",
+            draft.parent + "/" + draft.child,
+            "dueDay",
+            draft.dueDay,
+            "day",
+            draft.day.toString(),
+            "payer",
+            draft.payer,
+            "weights",
+            new JSONObject(w),
+            "reviewed",
+            draft.reviewed,
+            "memo",
+            draft.memo);
+    confirm(
+        template ? "保存每月模板？" : "确认草稿入账？",
+        group.optString("name")
+            + " · "
+            + draft.title
+            + "\n"
+            + (template ? "每月 " + draft.dueDay + " 日" : draft.day.toString())
+            + " · "
+            + (amount == null ? "每次填写金额" : "¥ " + money(amount))
+            + "\n"
+            + b.optString("kind")
+            + " · "
+            + name(draft.payer)
+            + " 付款\n分摊份数 "
+            + draft.split()
+            + (template ? "\n到期只生成草稿，已有草稿不修改。" : "\n确认后才会记入本账本。"),
+        () ->
+            run(
+                () -> api.request(template ? "saveMonthly" : "confirmMonthly", b),
+                x -> {
+                  toast(x.optBoolean("duplicate") ? "该请求已处理，请核对记录" : template ? "模板已保存" : "已入账");
+                  draft = null;
+                  open(group, template ? "monthly" : "流水");
+                },
+                () -> {
+                  toast("未能保存，请核对名称、成员及最新状态");
+                  verify();
+                }));
   }
 
   class Draft {
+    boolean template, needsSplit, manualCategory, suggested;
+
+    boolean setCategory(String value, boolean manual) {
+      if (value == null) return false;
+      String[] parts = value.split("/", -1);
+      if (parts.length != 2) return false;
+      JSONArray tags = cats().optJSONArray(parts[0]);
+      if (tags == null) return false;
+      for (int i = 0; i < tags.length(); i++) {
+        if (!parts[1].equals(tags.optString(i))) continue;
+        parent = parts[0];
+        child = parts[1];
+        manualCategory = manual;
+        suggested = !manual;
+        return true;
+      }
+      return false;
+    }
+
+    void scanCategory(String suggestion) {
+      if (manualCategory) return;
+      parent = child = "";
+      suggested = false;
+      setCategory(suggestion, false);
+    }
+
+    int dueDay, version;
+    String source;
+    JSONArray reviewed = new JSONArray();
     String key = UUID.randomUUID().toString(),
         parent = "餐饮",
         child = "买菜",
@@ -958,7 +1548,8 @@ public class Main extends Activity {
 
     String split() {
       StringJoiner j = new StringJoiner(" / ");
-      for (String id : weights.keySet()) j.add(name(id) + " " + weights.get(id));
+      for (String id : weights.keySet())
+        if (weights.get(id) > 0) j.add(name(id) + " " + weights.get(id));
       return j.toString();
     }
   }
@@ -968,7 +1559,156 @@ public class Main extends Activity {
 
   void sync() {
     draft.title = title.getText().toString();
-    draft.memo = memo.getText().toString();
+    if (!draft.template) draft.memo = memo.getText().toString();
+  }
+
+  void presetRequest(String op, JSONObject body, Done done) {
+    run(
+        () -> api.request(op, body),
+        r -> {
+          if (draft != null && gid().equals(body.optString("g"))) done.accept(r);
+        },
+        () -> {
+          toast("请核对成员、方案名和版本，重新加载后再试");
+          verify();
+        });
+  }
+
+  void presets() {
+    presetRequest("presets", obj("g", gid()), this::showPresets);
+  }
+
+  String presetText(JSONObject item) {
+    JSONObject weights = item.optJSONObject("weights");
+    Set<String> unavailable = new HashSet<>();
+    JSONArray removed = item.optJSONArray("removed");
+    if (removed != null)
+      for (int i = 0; i < removed.length(); i++) unavailable.add(removed.optString(i));
+    StringJoiner s = new StringJoiner(" · ");
+    for (String id : keys(weights))
+      s.add(
+          name(id)
+              + " "
+              + weights.optInt(id)
+              + " 份"
+              + (unavailable.contains(id) ? "（已退出或停用）" : ""));
+    return s.toString();
+  }
+
+  void showPresets(JSONObject result) {
+    start("presets");
+    txt(page, "我的分摊方案", 22, ink, -1);
+    hint(page, group.optString("name") + " · 仅自己可见。只套用参与人和份数，保存方案不会入账。");
+    btn(page, "＋ 按本笔份数新建", true, () -> editPreset(null));
+    btn(page, "返回本笔", false, this::entry);
+    if (result.optJSONArray("presets").length() == 0) hint(panel(), "还没有方案，可保存房租比例或水电均分。");
+    for (JSONObject item : items(result.optJSONArray("presets"))) {
+      LinearLayout card = panel();
+      txt(card, item.optString("name"), 18, ink, -1);
+      hint(card, presetText(item));
+      JSONObject body =
+          obj("g", gid(), "id", item.optString("id"), "revision", item.optInt("revision"));
+      boolean invalid = item.optJSONArray("removed").length() > 0;
+      if (invalid) txt(card, "有成员已退出或停用，请编辑并重新核对份数", 14, 0xffa43a23, -1);
+      LinearLayout a = row(card);
+      if (!invalid)
+        btn(
+            a,
+            "套用",
+            true,
+            () ->
+                presetRequest(
+                    "applyPreset",
+                    body,
+                    r -> {
+                      JSONObject w = r.optJSONObject("weights");
+                      if (!draft.weights.keySet().containsAll(keys(w))) {
+                        toast("成员已变更，请重新打开账本");
+                        verify();
+                        return;
+                      }
+                      draft.weights.replaceAll((k, v) -> w.optInt(k, 0));
+                      entry();
+                    }));
+      btn(a, "编辑", false, () -> editPreset(item));
+      btn(
+          a,
+          "删除",
+          false,
+          () ->
+              confirm(
+                  "删除个人方案？",
+                  item.optString("name") + " · 本笔和历史流水均不变",
+                  () -> presetRequest("deletePreset", body, this::showPresets)));
+    }
+  }
+
+  void editPreset(JSONObject item) {
+    start("editPreset");
+    txt(page, item == null ? "新建个人方案" : "编辑个人方案", 22, ink, -1);
+    hint(page, "只保存到本账本 · 0 不参与 · 正整数最多 100 万份");
+    LinearLayout p = panel();
+    EditText label = edit(p, "方案名称", item == null ? "" : item.optString("name"));
+    JSONObject initial =
+        item == null ? new JSONObject(draft.weights) : item.optJSONObject("weights");
+    JSONArray removed = item == null ? new JSONArray() : item.optJSONArray("removed");
+    if (removed.length() > 0)
+      txt(p, "原方案 · " + presetText(item) + "。请重新填写在组成员的份数。", 14, 0xffa43a23, -1);
+    Map<String, EditText> fields = new LinkedHashMap<>();
+    Set<String> excluded = new HashSet<>();
+    for (int i = 0; i < removed.length(); i++) excluded.add(removed.optString(i));
+    for (String id : draft.weights.keySet()) {
+      if (excluded.contains(id)) continue;
+      LinearLayout h = row(p);
+      txt(h, name(id), 15, ink, 0);
+      EditText input =
+          edit(h, "份数", removed.length() > 0 ? "" : String.valueOf(initial.optInt(id, 0)));
+      input.setInputType(2);
+      fields.put(id, input);
+    }
+    String id = item == null ? UUID.randomUUID().toString() : item.optString("id");
+    LinearLayout buttons = row(page);
+    btn(buttons, "取消", false, this::presets);
+    btn(
+        buttons,
+        "保存方案",
+        true,
+        () -> {
+          String n = label.getText().toString().trim();
+          if (n.isEmpty() || n.length() > 60) {
+            toast("请输入 1 至 60 字的名称");
+            return;
+          }
+          Map<String, Integer> chosen = new LinkedHashMap<>();
+          try {
+            for (String pid : fields.keySet()) {
+              int v = Integer.parseInt(fields.get(pid).getText().toString());
+              if (v < 0 || v > 1000000) throw new NumberFormatException();
+              if (v > 0) chosen.put(pid, v);
+            }
+            if (chosen.isEmpty()) throw new NumberFormatException();
+          } catch (NumberFormatException e) {
+            toast("请逐人填写有效份数，至少一人参与");
+            return;
+          }
+          JSONObject b =
+              obj(
+                  "g",
+                  gid(),
+                  "name",
+                  n,
+                  "weights",
+                  new JSONObject(chosen),
+                  "reviewed",
+                  removed,
+                  "id",
+                  id,
+                  "revision",
+                  item == null ? 0 : item.optInt("revision"));
+          Runnable save = () -> presetRequest("savePreset", b, this::showPresets);
+          if (removed.length() > 0) confirm("确认移除失效成员？", "新的参与人 · " + presetText(b), save);
+          else save.run();
+        });
   }
 
   void ratio() {
@@ -992,6 +1732,7 @@ public class Main extends Activity {
             .setNeutralButton(
                 "均分",
                 (d, i) -> {
+                  draft.needsSplit = false;
                   draft.weights.replaceAll((k, v) -> 1);
                   entry();
                 })
@@ -1007,6 +1748,7 @@ public class Main extends Activity {
                       w.put(id, n);
                     }
                     if (Collections.max(w.values()) == 0) throw new Exception();
+                    draft.needsSplit = false;
                     draft.weights = w;
                     entry();
                   } catch (Exception e) {
@@ -1019,16 +1761,25 @@ public class Main extends Activity {
   void entry() {
     if (draft == null) draft = new Draft();
     start("entry");
-    heading("entry");
+    boolean recurring = draft.source != null;
+    heading(recurring ? "monthly" : "entry");
     LinearLayout h = row(page);
-    txt(h, "快速记账", 21, ink, 0);
-    TextView ai = txt(h, "✦ 截图识别", 15, purple, -2);
-    click(
-        ai,
-        () -> {
-          sync();
-          guide();
-        });
+    txt(h, draft.template ? "每月模板" : recurring ? "核对到期草稿" : "快速记账", 21, ink, 0);
+    if (recurring) {
+      hint(page, draft.template ? "默认金额可留空，短月取最后一天" : "只修改这次草稿，模板保持不变");
+      if (draft.needsSplit || !draft.weights.containsKey(draft.payer))
+        txt(page, "原成员已退出，请重新核对付款人和分摊", 14, 0xffa43a23, -1);
+    } else {
+      TextView ai = txt(h, "✦ 截图识别", 15, purple, -2);
+      click(
+          ai,
+          () -> {
+            sync();
+            guide();
+          });
+    }
+    if (draft.parent.isEmpty()) txt(page, "未能确定分类，请手动选择", 14, 0xff914018, -1);
+    else if (draft.suggested) hint(page, "识别建议 · " + draft.parent + " / " + draft.child + " · 可更改");
     LinearLayout p = panel(), r = null;
     int i = 0;
     for (String k : keys(cats())) {
@@ -1041,6 +1792,8 @@ public class Main extends Activity {
               k.equals(draft.parent),
               () -> {
                 sync();
+                draft.manualCategory = true;
+                draft.suggested = false;
                 draft.parent = k;
                 draft.child = cats().optJSONArray(k).optString(0);
                 entry();
@@ -1050,7 +1803,7 @@ public class Main extends Activity {
     }
     JSONArray tags = cats().optJSONArray(draft.parent);
     LinearLayout t = row(p);
-    for (int j = 0; j < tags.length(); j++) {
+    for (int j = 0; tags != null && j < tags.length(); j++) {
       String k = tags.optString(j);
       btn(
           t,
@@ -1058,17 +1811,19 @@ public class Main extends Activity {
           draft.child.equals(k),
           () -> {
             sync();
+            draft.manualCategory = true;
+            draft.suggested = false;
             draft.child = k;
             entry();
           });
     }
     LinearLayout fields = row(page);
-    title = edit(fields, "说明（默认分类）", draft.title);
-    memo = edit(fields, "备注", draft.memo);
+    title = edit(fields, recurring ? "账单名称" : "说明（默认分类）", draft.title);
+    if (!draft.template) memo = edit(fields, "备注", draft.memo);
     LinearLayout pay = row(page);
     btn(
         pay,
-        name(draft.payer) + " 付款 ▾",
+        draft.weights.containsKey(draft.payer) ? name(draft.payer) + " 付款 ▾" : "重选付款人",
         false,
         () -> {
           sync();
@@ -1085,28 +1840,60 @@ public class Main extends Activity {
         });
     btn(
         pay,
-        draft.weights.values().stream().allMatch(v -> v == 1) ? "均分 ▾" : "按比例 ▾",
+        draft.needsSplit
+            ? "重设份数"
+            : draft.weights.values().stream().allMatch(v -> v == 1) ? "均分 ▾" : "按比例 ▾",
         false,
         () -> {
           sync();
           ratio();
         });
-    btn(
-            pay,
-            draft.day.toString(),
-            false,
-            () -> {
-              sync();
-              date(
-                  draft.day,
-                  d -> {
-                    if (draft != null) {
-                      draft.day = d;
-                      entry();
-                    }
-                  });
-            })
-        .setTextSize(12);
+    if (draft.template)
+      btn(
+          pay,
+          "每月 " + draft.dueDay + " 日",
+          false,
+          () -> {
+            sync();
+            List<String> days = new ArrayList<>();
+            for (int iDay = 1; iDay <= 31; iDay++) days.add(iDay + " 日");
+            pick(
+                "每月哪一天到期",
+                days,
+                index -> {
+                  draft.dueDay = index + 1;
+                  entry();
+                });
+          });
+    else
+      btn(
+              pay,
+              draft.day.toString(),
+              false,
+              () -> {
+                sync();
+                date(
+                    draft.day,
+                    d -> {
+                      if (draft != null) {
+                        draft.day = d;
+                        entry();
+                      }
+                    });
+              })
+          .setTextSize(12);
+    if (!recurring) {
+      LinearLayout splits = row(page);
+      btn(
+          splits,
+          "常用分摊",
+          false,
+          () -> {
+            sync();
+            presets();
+          });
+      txt(splits, "份数 · " + draft.split(), 13, muted, 0);
+    }
     LinearLayout pad = panel();
     TextView value =
         txt(pad, "¥ " + (draft.amount.isEmpty() ? "0.00" : draft.amount), 26, purple, -1);
@@ -1134,6 +1921,20 @@ public class Main extends Activity {
     LinearLayout actions = row(root);
     actions.setPadding(dp(8), dp(6), dp(8), dp(9));
     actions.setBackgroundColor(white);
+    if (recurring) {
+      btn(actions, "取消", false, () -> open(group, "monthly"));
+      btn(
+          actions,
+          "清空金额",
+          false,
+          () -> {
+            sync();
+            draft.amount = "";
+            entry();
+          });
+      btn(actions, draft.template ? "保存模板" : "确认入账", true, this::saveMonthly);
+      return;
+    }
     btn(actions, "取消", false, this::refresh);
     btn(actions, "再记", false, () -> save(true));
     btn(actions, "完成", true, () -> save(false));
@@ -1141,6 +1942,10 @@ public class Main extends Activity {
 
   void save(boolean again) {
     sync();
+    if (draft.parent.isEmpty() || draft.child.isEmpty()) {
+      toast("请先选择分类并核对二级标签");
+      return;
+    }
     long total;
     try {
       total = cents(draft.amount);
@@ -1269,6 +2074,12 @@ public class Main extends Activity {
     btn(page, "取消", false, this::refresh);
   }
 
+  String manualKind() {
+    return draft != null && draft.source == null && draft.manualCategory
+        ? draft.parent + "/" + draft.child
+        : null;
+  }
+
   void scan() {
     if (image == null || SystemClock.elapsedRealtime() >= expiry) {
       clearImage();
@@ -1294,7 +2105,10 @@ public class Main extends Activity {
           }
         },
         x -> {
+          String picked = manualKind();
           draft = new Draft();
+          draft.setCategory(picked, true);
+          draft.scanCategory(str(x, "suggestedKind"));
           draft.amount = money(x.optLong("amount")).replace(",", "");
           draft.title = x.optString("title");
           draft.day = LocalDate.parse(x.optString("day"));
@@ -1304,12 +2118,18 @@ public class Main extends Activity {
         },
         () -> {
           toast("识别失败，可手动填写");
+          if (draft == null) draft = new Draft();
+          draft.scanCategory(null);
           entry();
           verify();
         });
   }
 
   void receive(Uri u, String type) {
+    receive(u, type, manualKind());
+  }
+
+  void receive(Uri u, String type, String picked) {
     if (!api.signed() || home == null || busy) {
       toast("请登录或同步完成后重新分享");
       return;
@@ -1353,7 +2173,7 @@ public class Main extends Activity {
                 }
               },
               120100);
-          open(preferred(), "guide");
+          open(preferred(), "guide", picked);
         },
         () -> {
           clearImage();
@@ -1379,7 +2199,7 @@ public class Main extends Activity {
       return;
     }
     if (!Intent.ACTION_SEND.equals(intent.getAction())) {
-      refresh();
+      refresh(Alerts.OPEN.equals(intent.getAction()));
       return;
     }
     try {
@@ -1388,6 +2208,8 @@ public class Main extends Activity {
           || intent.getType() == null) throw new Exception();
       Uri u = (Uri) intent.getParcelableExtra(Intent.EXTRA_STREAM);
       String mime = intent.getType();
+      String picked = manualKind();
+      String oldGroup = picked == null ? null : gid(), oldMember = picked == null ? null : me();
       wipe();
       start("loading");
       hint(page, "正在检查账本权限…");
@@ -1402,7 +2224,12 @@ public class Main extends Activity {
             home = x;
             recent = prefix(x);
             list();
-            receive(u, mime);
+            JSONObject target = preferred();
+            boolean same =
+                target != null
+                    && target.optString("g").equals(oldGroup)
+                    && target.optString("pid").equals(oldMember);
+            receive(u, mime, same ? picked : null);
           });
     } catch (Exception e) {
       toast("请分享单张图片并授权");
@@ -1423,6 +2250,7 @@ public class Main extends Activity {
         () -> api.request("mobileHome", obj()),
         x -> {
           root.setVisibility(View.VISIBLE);
+          Alerts.update(this, api, x);
           if (!home.optString("user").equals(x.optString("user"))
               || !home.optJSONArray("groups")
                   .toString()
@@ -1445,7 +2273,9 @@ public class Main extends Activity {
                     book = updated;
                     detail();
                   });
-            } else if (screen.equals("home")) list();
+            } else if (screen.equals("monthly")) monthly();
+            else if (screen.equals("inbox")) inbox();
+            else if (screen.equals("home")) list();
             else if (screen.equals("mine")) mine();
           }
         },
@@ -1490,6 +2320,7 @@ public class Main extends Activity {
   }
 
   protected void onDestroy() {
+    Csv.clear(this);
     timer.removeCallbacksAndMessages(null);
     clearImage();
     worker.shutdown();
@@ -1498,6 +2329,19 @@ public class Main extends Activity {
 
   public void onBackPressed() {
     if (busy) return;
+    if (screen.equals("结算") && focus != null) {
+      focus = null;
+      detail();
+      return;
+    }
+    if (screen.equals("editPreset")) {
+      presets();
+      return;
+    }
+    if (screen.equals("presets")) {
+      entry();
+      return;
+    }
     if (home != null && !screen.equals("home")) refresh();
     else finish();
   }

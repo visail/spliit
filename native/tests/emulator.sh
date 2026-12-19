@@ -14,6 +14,9 @@ for i in {1..80};do
  if adb shell service check input | grep -q ": found" && adb shell service check package | grep -q ": found" && adb shell input keyevent 82;then break;fi
  sleep 4
 done
+if [[ ${PRESET_QA:-} == 1 ]]; then source native/tests/preset.sh; exit; fi
+if [[ ${CSV_QA:-} == 1 ]]; then source native/tests/csv.sh; exit; fi
+if [[ ${MONTHLY_QA:-} == 1 ]]; then source native/tests/monthly.sh; exit; fi
 if [[ ${BATCH_QA:-} == 1 ]]; then source native/tests/batch.sh; exit; fi
 bash native/tests/sender/build.sh >"$d/sender"
 adb install --no-incremental -r native/tests/sender/out/room.apk

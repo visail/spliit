@@ -18,8 +18,14 @@ final class Api {
   static final String KEY = "ledger-cookie-v1";
   static final int FLAGS = Base64.NO_WRAP;
   final SharedPreferences prefs;
+  final boolean background;
 
   Api(Context c) {
+    this(c, false);
+  }
+
+  Api(Context c, boolean background) {
+    this.background = background;
     prefs = c.getSharedPreferences("session", Context.MODE_PRIVATE);
   }
 
@@ -86,7 +92,7 @@ final class Api {
       return new String(
           c.doFinal(Base64.decode(prefs.getString("sealed", ""), FLAGS)), StandardCharsets.UTF_8);
     } catch (Exception e) {
-      clear();
+      if (!background) clear();
       throw new Refused(401);
     }
   }
@@ -122,6 +128,7 @@ final class Api {
   }
 
   JSONObject request(String op, JSONObject body) throws Exception {
+    if (background && !op.equals("mobileHome")) throw new IOException();
     if (!compatible && !op.equals("logout")) checkServer();
     body.put("op", op);
     HttpsURLConnection h =
@@ -145,7 +152,7 @@ final class Api {
         Arrays.fill(input, (byte) 0);
       }
       int status = h.getResponseCode();
-      if (status == 401) clear();
+      if (status == 401 && !background) clear();
       if (status != 200) throw new Refused(status);
       if (h.getContentType() == null || !h.getContentType().startsWith("application/json"))
         throw new IOException();

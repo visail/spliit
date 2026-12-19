@@ -31,6 +31,9 @@ export function metadata(kind, memo) {
 export async function overview(q, user) {
   const groups = await q(
     `select m.g,m.pid,g.name,
+ (select count(*)::int from settlement_notice n where n.g=m.g and n.pid=m.pid and n.read_at is null) as unread,
+ (select id from settlement_notice n where n.g=m.g and n.pid=m.pid order by created desc,id desc limit 1) as latest,
+ (select count(*)::int from monthly_draft d where d.g=m.g and d.expense is null) as pending,
  ((select count(*) from statement_aa s where s.g=m.g)
  +(select count(*) from settlement_ack a where a.g=m.g)
  +(select count(t.sent)+count(t.received) from transfer t where t.g=m.g)) as progress,

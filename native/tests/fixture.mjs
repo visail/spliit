@@ -37,8 +37,15 @@ if (custom) {
   process.env.ADMIN_SLUG = original.trim().split('=').at(-1)
 }
 const base = '/' + (process.env.ADMIN_SLUG || 'admin')
-const { pool, local, settle } = await import('../../room/books.mjs')
-const { start } = await import('../../room/server.mjs')
+const root = process.cwd(),
+  legacy = process.env.COMPAT_OLD
+if (legacy) process.chdir(legacy)
+const { pool, local, settle } = await import(
+  legacy ? legacy + '/room/books.mjs' : '../../room/books.mjs'
+)
+const { start } = await import(
+  legacy ? legacy + '/room/server.mjs' : '../../room/server.mjs'
+)
 const today = local().slice(0, 10),
   month = today.slice(0, 7),
   previous = new Date(Date.parse(month + '-01') - 86400000)
@@ -65,7 +72,8 @@ assert.deepEqual(
 console.log(
   'pre-mobile database upgraded with existing unclassified expense and snapshot unchanged',
 )
-let scans = 0
+let scans = 0,
+  fields = {}
 const mock = http
   .createServer(async (req, res) => {
     let s = ''
@@ -80,6 +88,7 @@ const mock = http
           {
             message: {
               content: JSON.stringify({
+                ...fields,
                 platform: '微信',
                 status: '支付成功',
                 kind: '消费',
@@ -235,6 +244,10 @@ assert.equal(
 )
 await manage('remove', { login: user, g: groups[2] })
 await a('mobileBook', { g: groups[2] }, 403)
+for (const op of ['searchRows', 'exportRows']) {
+  for (const id of [groups[2], groups[3]])
+    await a(op, { g: id, from: today, to: today }, 403)
+}
 assert.equal((await a('mobileHome')).groups.length, 2)
 await manage('assign', { login: user, g: groups[2] })
 assert.equal(
@@ -245,7 +258,45 @@ assert.equal(
 console.log(
   'mobileHome, mobileBook, active membership, removal, category validation, dedup, per-person share reconciliation, month rerun OK',
 )
-if (!process.argv.includes('--emulator')) {
+if (!legacy && !process.argv.includes('--emulator')) {
+  const { categoryTests } = await import('./category.mjs')
+  await categoryTests(
+    (x) => (fields = x),
+    () => scans,
+  )
+}
+if (process.argv.includes('--notices')) {
+  const { noticeTests } = await import('./notices.mjs')
+  await noticeTests({
+    a,
+    b,
+    user,
+    other,
+    manage,
+    settle,
+    pool,
+    today,
+    groups,
+    restart: async () => {
+      await new Promise((resolve) => server.close(resolve))
+      server = await start()
+    },
+  })
+  server.close()
+  tls.close()
+  mock.close()
+  await pool.end()
+} else if (process.argv.includes('--presets')) {
+  const { presetTests } = await import('./presets.mjs')
+  await presetTests({ a, b, manage, user, other, today, groups })
+  server.close()
+  tls.close()
+  mock.close()
+  await pool.end()
+} else if (!process.argv.includes('--emulator')) {
+  const { reconcileTests } = await import('./reconcile.mjs')
+  await reconcileTests({ a, b, g, post, A, B, previous, today, month, bill })
+
   await a('post', {
     g,
     key: randomUUID(),
@@ -266,6 +317,21 @@ if (!process.argv.includes('--emulator')) {
   await legacy({ a, b, user, other, manage, pool, previous, today })
   const { exercise } = await import('./flexible.mjs')
   await exercise({ a, b, manage, settle, pool, today, user, other })
+  const { monthlyTests } = await import('./monthly.mjs')
+  await monthlyTests({
+    a,
+    b,
+    manage,
+    pool,
+    today,
+    user,
+    other,
+    settle,
+    restart: async () => {
+      await new Promise((resolve) => server.close(resolve))
+      server = await start()
+    },
+  })
   for (const url of ['/admin', '/admin/app.js'])
     assert.equal((await fetch(origin + url)).status, 404)
   assert.equal(
@@ -301,6 +367,74 @@ if (!process.argv.includes('--emulator')) {
   mock.close()
   await pool.end()
 } else {
+  if (legacy) {
+    const { existsSync, writeFileSync } = await import('node:fs')
+    const ready = (n) => {
+      console.log(n, scans)
+      writeFileSync(d + '/' + n, 'ok')
+    }
+    const wait = async (n) => {
+      while (!existsSync(d + '/' + n))
+        await new Promise((r) => setTimeout(r, 300))
+    }
+    const tables = async () =>
+      (
+        await pool.query(
+          "select count(*)::int as n from pg_tables where schemaname='public' and tablename in ('monthly_template','monthly_draft','split_preset','settlement_notice')",
+        )
+      ).rows[0].n
+    const tickets = async () =>
+      (await pool.query('select count(*)::int as n from ticket')).rows[0].n
+    assert.equal(await tables(), 0)
+    ready('legacyReady')
+    await wait('upgrade')
+    const prior = await a('mobileBook', { g }),
+      sessions = await tickets()
+    assert.equal(prior.rows.length, 8)
+    await new Promise((resolve) => server.close(resolve))
+    process.chdir(root)
+    const modern = await import('../../room/server.mjs')
+    server = await modern.start()
+    assert.equal(await tables(), 4)
+    assert.equal(await tickets(), sessions)
+    assert.deepEqual(await a('mobileBook', { g }), prior)
+    fields = {
+      purpose: '居家采购',
+      detail: '书桌',
+      candidates: [
+        { id: '日用品/纸品', score: 0.42 },
+        { id: '家居/家具', score: 0.94 },
+      ],
+    }
+    ready('upgraded')
+    await wait('checkOld')
+    const updated = await a('mobileBook', { g })
+    assert.equal(updated.rows.length, 9)
+    assert.deepEqual(
+      updated.bills.find((x) => x.period === bill.period).snapshot,
+      bill.snapshot,
+    )
+    assert.equal(updated.bills[0].confirmations.length, 1)
+    assert.equal(scans, 1)
+    ready('oldOK')
+    await wait('reverse')
+    const recent = (await a('mobileBook', { g: groups[1] })).rows
+    assert.ok(recent.some((x) => x.amount === 3870 && x.kind === '日用品/纸品'))
+    assert.equal(scans, 3)
+    await new Promise((resolve) => server.close(resolve))
+    process.chdir(legacy)
+    fields = {}
+    server = await start()
+    ready('reversed')
+    await wait('done')
+    assert.equal(scans, 4)
+    assert.ok(
+      (await a('mobileBook', { g })).rows.some(
+        (x) => x.amount === 3870 && x.kind === '日用品/纸品',
+      ),
+    )
+    ready('bothOK')
+  }
   console.log('READY')
   setInterval(async () => {
     if (!global.revoked && readFileSyncSafe(d + '/revoke')) {

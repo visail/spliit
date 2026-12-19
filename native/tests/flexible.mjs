@@ -94,6 +94,12 @@ export async function exercise({
   assert.equal(report.snapshot.rows.length, 2)
   assert.equal(report.state, '已出账 · 已结清')
   assert.equal(all.payments.length, 1)
+  const exported = await a('exportRows', { g, from: shift(-2), to: today })
+  assert.equal(exported.count, 4)
+  assert.equal(exported.csv.split('已结清').length - 1, 4)
+  console.log(
+    'CSV: four historical expenses retained, settled, one transfer excluded OK',
+  )
   assert.equal((await preview()).count, 0)
   await manage('archive', { g, name: '错误' }, 403)
   await manage('archive', { g, name })
@@ -102,6 +108,8 @@ export async function exercise({
   for (const op of [
     'book',
     'mobileBook',
+    'searchRows',
+    'exportRows',
     'preview',
     'post',
     'prepareScan',

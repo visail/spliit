@@ -280,5 +280,16 @@ export async function batch(q, g, me, b) {
       r.to,
       r.amount,
     )
+  // One durable notice per authorized participant, committed with the batch.
+  await q(
+    `insert into settlement_notice(g,period,pid)
+     select m.g,$2,m.pid from member m join account a using(login)
+     where m.g=$1 and m.active and not a.disabled and not a.temporary
+     and (a.valid_until is null or a.valid_until>now()) and m.pid=any($3::text[])
+     on conflict(g,period,pid) do nothing`,
+    g,
+    period,
+    Object.keys(balances),
+  )
   return { period }
 }

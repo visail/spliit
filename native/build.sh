@@ -19,7 +19,7 @@ if [[ ${1:-} == qa ]];then
  unset SIGN_STORE SIGN_PASS
  dest=artifacts/qa.apk
  flavor=tests/Flavor.java
- sed -i 's/package="top.visail.flat"/package="top.visail.flat.qa"/;s/<application /<application android:debuggable="true" android:networkSecurityConfig="@xml\/qa" /' "$out/AndroidManifest.xml"
+ sed -i 's/package="top.visail.flat"/package="top.visail.flat.qa"/;s/top.visail.flat.csv/top.visail.flat.qa.csv/;s/<application /<application android:debuggable="true" android:networkSecurityConfig="@xml\/qa" /' "$out/AndroidManifest.xml"
  mkdir -p "$out/res/xml" "$out/res/raw"
  cp "$ROOM_TLS_DIR/ca.pem" "$out/res/raw/ca.pem"
  echo '<network-security-config><base-config cleartextTrafficPermitted="false"><trust-anchors><certificates src="@raw/ca"/></trust-anchors></base-config></network-security-config>' >"$out/res/xml/qa.xml"
